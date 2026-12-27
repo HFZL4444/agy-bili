@@ -111,7 +111,7 @@ class BiliClient:
             cache_id = f"video_{target.bvid or target.aid}_p{target.page}"
             if not refresh_cache:
                 cached = self._read_cache(cache_id)
-                if cached is not None:
+                if cached is not None and (cached.get("logged_in") or not state.is_logged_in):
                     return cached
 
             view_params: dict[str, Any] = {}
