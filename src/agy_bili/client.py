@@ -10,7 +10,6 @@ import os
 import shutil
 import subprocess
 import time
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +22,7 @@ from agy_bili.auth import (
     get_data_dir,
     get_proxy_settings,
 )
+from agy_bili.peaks import detect_danmaku_peaks, parse_danmaku_xml
 from agy_bili.transcript import SubtitleCue, slice_transcript
 from agy_bili.url_utils import (
     format_timestamp,
@@ -545,31 +545,22 @@ class BiliClient:
                 ),
             }
 
+    async def _fetch_danmaku_entries(self, cid: int) -> list[tuple[float, str]]:
+        """Download and parse raw danmaku XML entries for a video cid."""
+        state = self.auth.load_state()
+        async with self.auth.build_client(state, timeout=15.0) as client:
+            resp = await client.get(f"https://comment.bilibili.com/{cid}.xml")
+            resp.raise_for_status()
+        return parse_danmaku_xml(resp.content)
+
     async def fetch_danmaku(
         self, url_or_id: str, *, page: int | None = None, limit: int = 80
     ) -> dict[str, Any]:
         """Fetch and evenly sample on-screen danmaku for a video part."""
         bundle = await self.fetch_video_bundle(url_or_id, page=page)
         cid = int(bundle["cid"])
-        state = self.auth.load_state()
-        async with self.auth.build_client(state, timeout=15.0) as client:
-            resp = await client.get(f"https://comment.bilibili.com/{cid}.xml")
-            resp.raise_for_status()
+        entries = await self._fetch_danmaku_entries(cid)
 
-        root = ET.fromstring(resp.content)
-        entries: list[tuple[float, str]] = []
-        for elem in root.findall("d"):
-            p_attr = elem.attrib.get("p", "")
-            text = (elem.text or "").strip()
-            if not text or not p_attr:
-                continue
-            try:
-                sec = float(p_attr.split(",", 1)[0])
-            except ValueError:
-                continue
-            entries.append((sec, text))
-
-        entries.sort(key=lambda x: x[0])
         total = len(entries)
         limit = max(1, min(limit, 200))
         if total > limit:
@@ -808,28 +799,42 @@ class BiliClient:
                 "hint": "Inspect this clip natively via read_file(Path=..., VideoOptions=...).",
             }
 
-        if mode == "storyboard":
+        if mode in ("storyboard", "peaks"):
             if not video_url:
                 raise RuntimeError("No playable video stream returned by Bilibili playurl API.")
             tile_count = max(2, min(int(count), 9))
             total_dur = max(1.0, float(bundle.get("duration_sec") or 60.0))
 
-            if start_time is not None:
-                win_start = min(parse_timestamp(start_time), max(0.0, total_dur - 1.0))
-                win_end = min(total_dur - 0.5, win_start + max(4.0, float(duration_sec)))
+            peaks_meta: list[dict[str, Any]] = []
+            total_danmaku = 0
+            win_start = 0.0
+            if mode == "peaks":
+                try:
+                    dm_entries = await self._fetch_danmaku_entries(cid)
+                except Exception:
+                    dm_entries = []
+                total_danmaku = len(dm_entries)
+                peaks_meta = detect_danmaku_peaks(dm_entries, total_dur, count=tile_count)
+                ts_list = [float(p["seconds"]) for p in peaks_meta]
             else:
-                win_start = total_dur * 0.05 if total_dur > 20 else 0.5
-                win_end = total_dur * 0.95 if total_dur > 20 else max(win_start + 1.0, total_dur - 0.5)
+                if start_time is not None:
+                    win_start = min(parse_timestamp(start_time), max(0.0, total_dur - 1.0))
+                    win_end = min(total_dur - 0.5, win_start + max(4.0, float(duration_sec)))
+                else:
+                    win_start = total_dur * 0.05 if total_dur > 20 else 0.5
+                    win_end = (
+                        total_dur * 0.95
+                        if total_dur > 20
+                        else max(win_start + 1.0, total_dur - 0.5)
+                    )
+                if win_end <= win_start:
+                    win_end = min(total_dur, win_start + 1.0)
+                step = (win_end - win_start) / float(tile_count - 1) if tile_count > 1 else 0.0
+                ts_list = [round(win_start + i * step, 2) for i in range(tile_count)]
 
-            if win_end <= win_start:
-                win_end = min(total_dur, win_start + 1.0)
-
-            step = (win_end - win_start) / float(tile_count - 1) if tile_count > 1 else 0.0
-            ts_list = [round(win_start + i * step, 2) for i in range(tile_count)]
-
-            tile_paths: list[tuple[float, Path]] = []
+            tile_paths: list[tuple[int, float, Path]] = []
             for idx, sec in enumerate(ts_list):
-                tile_jpg = out_dir / f"_tile_{idx}_{int(round(sec))}s.jpg"
+                tile_jpg = out_dir / f"_tile_{mode}_{idx}_{int(round(sec))}s.jpg"
                 cmd = [
                     ffmpeg_bin,
                     "-y",
@@ -851,58 +856,82 @@ class BiliClient:
                 ]
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45, env=ff_env)
                 if proc.returncode == 0 and tile_jpg.is_file():
-                    tile_paths.append((sec, tile_jpg))
+                    tile_paths.append((idx, sec, tile_jpg))
 
             if not tile_paths:
-                raise RuntimeError("FFmpeg failed to capture any frames for the storyboard grid.")
+                raise RuntimeError(f"FFmpeg failed to capture any frames for mode={mode!r}.")
 
             cols = 3 if len(tile_paths) >= 5 else 2
             rows = math.ceil(len(tile_paths) / cols)
-            loaded_tiles: list[tuple[float, Image.Image]] = []
+            loaded_tiles: list[tuple[int, float, Image.Image]] = []
             try:
-                for sec, p in tile_paths:
+                for orig_idx, sec, p in tile_paths:
                     with Image.open(p) as im:
-                        loaded_tiles.append((sec, im.convert("RGB")))
+                        loaded_tiles.append((orig_idx, sec, im.convert("RGB")))
 
-                tile_w = max(im.width for _, im in loaded_tiles)
-                tile_h = max(im.height for _, im in loaded_tiles)
+                tile_w = max(im.width for _, _, im in loaded_tiles)
+                tile_h = max(im.height for _, _, im in loaded_tiles)
                 pad = 8
                 canvas_w = cols * tile_w + (cols + 1) * pad
                 canvas_h = rows * tile_h + (rows + 1) * pad
                 canvas = Image.new("RGB", (canvas_w, canvas_h), (18, 22, 30))
                 draw = ImageDraw.Draw(canvas)
 
-                for idx, (sec, tile_im) in enumerate(loaded_tiles):
-                    r_idx, c_idx = divmod(idx, cols)
+                for grid_idx, (orig_idx, sec, tile_im) in enumerate(loaded_tiles):
+                    r_idx, c_idx = divmod(grid_idx, cols)
                     x = pad + c_idx * (tile_w + pad)
                     y = pad + r_idx * (tile_h + pad)
                     canvas.paste(tile_im, (x, y))
-                    label = format_timestamp(sec)
-                    box_w = max(56, len(label) * 9 + 14)
-                    draw.rectangle([x + 6, y + 6, x + 6 + box_w, y + 28], fill=(15, 23, 42))
+                    if mode == "peaks" and orig_idx < len(peaks_meta):
+                        pm = peaks_meta[orig_idx]
+                        if pm["source"] == "danmaku_peak":
+                            label = f"{format_timestamp(sec)}  #{pm['rank']} ({pm['danmaku_count']}dm)"
+                            pill_bg = (159, 18, 57) if pm["rank"] <= 2 else (15, 23, 42)
+                        else:
+                            label = format_timestamp(sec)
+                            pill_bg = (15, 23, 42)
+                    else:
+                        label = format_timestamp(sec)
+                        pill_bg = (15, 23, 42)
+                    box_w = max(58, len(label) * 7 + 16)
+                    draw.rectangle([x + 6, y + 6, x + 6 + box_w, y + 28], fill=pill_bg)
                     draw.text((x + 13, y + 11), label, fill=(248, 250, 252))
 
-                out_grid = out_dir / f"storyboard_{int(round(win_start))}s_{len(loaded_tiles)}x.jpg"
+                if mode == "peaks":
+                    out_grid = out_dir / f"peaks_{len(loaded_tiles)}x.jpg"
+                else:
+                    out_grid = out_dir / f"storyboard_{int(round(win_start))}s_{len(loaded_tiles)}x.jpg"
                 canvas.save(out_grid, format="JPEG", quality=86)
             finally:
-                for _, p in tile_paths:
+                for _, _, p in tile_paths:
                     try:
                         p.unlink()
                     except OSError:
                         pass
 
-            return {
+            result: dict[str, Any] = {
                 "bvid": bvid,
-                "mode": "storyboard",
+                "mode": mode,
                 "grid": f"{cols}x{rows}",
-                "timestamps": [format_timestamp(sec) for sec, _ in tile_paths],
+                "timestamps": [format_timestamp(sec) for _, sec, _ in tile_paths],
                 "path": str(out_grid),
                 "bytes": out_grid.stat().st_size,
-                "hint": "Inspect this single contact-sheet image via read_file(Path=...) to scan the video visually before zooming into specific timestamps with mode='frames'.",
+                "hint": (
+                    "Inspect this danmaku-peak contact sheet via read_file(Path=...) to see the video's highest-engagement moments before zooming in with mode='frames'."
+                    if mode == "peaks"
+                    else "Inspect this single contact-sheet image via read_file(Path=...) to scan the video visually before zooming into specific timestamps with mode='frames'."
+                ),
             }
+            if mode == "peaks":
+                captured_indices = {orig_idx for orig_idx, _, _ in tile_paths}
+                result["total_danmaku"] = total_danmaku
+                result["peaks"] = [
+                    peaks_meta[i] for i in range(len(peaks_meta)) if i in captured_indices
+                ]
+            return result
 
         raise ValueError(
-            f"Unsupported media mode: {mode!r}. Use 'frames', 'storyboard', 'audio', or 'clip'."
+            f"Unsupported media mode: {mode!r}. Use 'frames', 'storyboard', 'peaks', 'audio', or 'clip'."
         )
 
     async def search_videos(

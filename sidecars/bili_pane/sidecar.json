@@ -1,0 +1,21 @@
+{
+  "command": "python",
+  "args": ["main.py"],
+  "restart_policy": "on-failure",
+  "display_name": "AGY Bili Reader",
+  "description": "100% read-only Bilibili workbench in the Sidebar: local QR login, Watch History / Watch Later / Favorites feed, AI summary, danmaku-peak storyboard preview, latest comments radar, and Obsidian note export.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "AGY Bili",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "AGY Bili"
+      }
+    ]
+  }
+}

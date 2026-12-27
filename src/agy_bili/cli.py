@@ -149,7 +149,7 @@ def comments_cmd(
 @app.command("media")
 def media_cmd(
     url: Annotated[str, typer.Argument(help="Bilibili video URL, b23.tv link, or BV ID.")],
-    mode: Annotated[str, typer.Option("--mode", "-m", help="frames, storyboard, audio, or clip.")] = "frames",
+    mode: Annotated[str, typer.Option("--mode", "-m", help="frames, storyboard, peaks, audio, or clip.")] = "frames",
     at: Annotated[list[str] | None, typer.Option("--at", help="Timestamp(s) for frames or start time.")] = None,
     duration: Annotated[float, typer.Option("--duration", "-d", help="Segment length in seconds.")] = 30.0,
     count: Annotated[int, typer.Option("--count", "-c", help="Frame count for storyboard grid (2-9).")] = 6,
@@ -241,3 +241,21 @@ def clean_cmd(
 def mcp_cmd() -> None:
     """Start the FastMCP stdio server."""
     run_mcp()
+
+
+@app.command("ui")
+def ui_cmd(
+    port: Annotated[int, typer.Option("--port", "-p", help="Localhost port to bind (default 8765).")] = 8765,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open", help="Open the local UI in your default browser.")] = True,
+) -> None:
+    """Launch the local read-only AGY Bili visual workbench on 127.0.0.1."""
+    import webbrowser
+
+    from agy_bili.sidecar_server import SidecarApp
+
+    srv = SidecarApp(port=port)
+    url = f"{srv.origin}/?token={srv.generated_token}"
+    typer.echo(f"AGY Bili Workbench listening at {url}")
+    if open_browser:
+        webbrowser.open(url)
+    srv.serve_forever()

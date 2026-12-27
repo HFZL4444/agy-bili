@@ -7,6 +7,10 @@ description: Read Bilibili videos cleanly without hitting logged-out 30s preview
 
 Follow this layered reading workflow to maximize accuracy while saving 90%+ multimodal token quota:
 
+## 0. Visual Sidebar Workbench (Antigravity Auxiliary Pane)
+- When the user wants to scan a Bilibili QR code visually, browse their Watch History / Watch Later / Favorites cards, preview danmaku-peak storyboards, or export Obsidian Markdown notes interactively, surface the clickable sidecar pill:
+  - [AGY Bili](sidecar://agy-bili/bili_pane/)
+
 ## 1. Transcript First (`bili_extract`)
 - Always start by calling `bili_extract(url=...)` (works with `b23.tv` short links, full URLs, mobile share text, bare `BV...` IDs, and `?p=2` multi-part selectors).
 - For long videos (>20 min) when the user only wants a high-level summary, pass `overview=True` first; for full structured notes, follow `transcript.next_cursor` page by page until `null`.
@@ -24,7 +28,8 @@ Follow this layered reading workflow to maximize accuracy while saving 90%+ mult
 
 ## 4. On-Demand Visuals & No-Subtitle Audio (`bili_media` + Native `read_file`)
 - **No subtitles available**: Call `bili_media(url=..., mode="audio")` to extract a lightweight `.m4a` audio file, then inspect it natively with `read_file(Path=..., AudioOptions=...)` (no local Whisper install required).
-- **Quick visual scan of slide decks / UI tutorials**: Call `bili_media(url=..., mode="storyboard", count=6)` to stitch 6 evenly spaced, timestamp-labeled frames into ONE contact-sheet JPG, inspect it with `read_file`, then zoom into exact timestamps using `mode="frames"`.
+- **Highlight-aware visual scan (`mode="peaks"`)**: Call `bili_media(url=..., mode="peaks", count=6)` to analyze the video's danmaku density curve (boosting study/highlight cues like 截图 / 记笔记 / 总结 / 高能) and stitch the 6 highest-engagement moments into one ~130 KB contact sheet with peak ranks and sample danmaku.
+- **Evenly spaced visual scan (`mode="storyboard"`)**: Call `bili_media(url=..., mode="storyboard", count=6)` to stitch 6 evenly spaced, timestamp-labeled frames into ONE contact-sheet JPG, inspect it with `read_file`, then zoom into exact timestamps using `mode="frames"`.
 - **Charts, slides, forms, or code at known timestamps**: Call `bili_media(url=..., mode="frames", timestamps=["03:20", "05:45"])` (or `mode="clip", start_time="03:15", duration_sec=30` for motion/steps), then inspect the returned local image/video path with `read_file`.
 - Only call `bili_danmaku` when the user explicitly asks about audience reactions or bullet comments.
 

@@ -18,8 +18,10 @@
 - **一次扫码，长期自动续期**：调用 B 站官方 Web 二维码登录，将 `SESSDATA`、`bili_jct` 与 `refresh_token`（`ac_time_value`）仅保存在本机 `~/.agy-bili/login-state.json`，每次调用自动静默检测并通过 RSA-OAEP-SHA256 `cookie/refresh` 无感续期，彻底告别 F12 抠 Cookie 和反复重登。
 - **官方 AI 摘要 + 游标分页字幕（`bili_extract`）**：支持直接粘贴含中文标题的手机分享文案、`b23.tv` 短链、`BV`/`av` 号与多 P 分集（`?p=2`）；自动附带 B 站官方 WBI 签名 AI 视频要点总结（`ai_summary`）、章节分段与多语种 CC/AI 字幕，支持概览采样（`overview`）、分页游标（`cursor`）、按时间点定位（`at_time`）与关键词检索（`query`）。
 - **热评与最新评论避坑雷达（`bili_comments`）**：支持连续翻页（最高 50 条）抓取置顶评论、高赞热评（自动并发补齐热评接口省略的楼中楼回复）与**按最新时间排序的评论**，帮 AI 一眼揪出“教程已失效 / 某步有暗坑”的真实反馈。
-- **按需 FFmpeg 拼图速览、精准抽帧、纯音频与短片段（`bili_media`）**：
-  - `mode="storyboard"`：通过 HTTP Range-Seek 等间隔抽取 6 张关键帧、贴上 `MM:SS` 时间戳标签并拼成**单张约 130 KB 的省流缩略图拼图**，AI 只需看 1 张图就能扫清整条视频的画面结构，再精准定位抽高清原帧。
+- **Antigravity原生可视化侧边栏（`sidecars/bili_pane/`）与本地工作台（`agy-bili ui`）**：直接在Antigravity右侧辅助栏打开`[AGY Bili](sidecar://agy-bili/bili_pane/)`，可视化扫码登录、卡片流浏览观看历史/稍后再看/收藏夹、速览官方AI摘要与最新评论避坑雷达、预览高能6宫格故事板并一键导出Obsidian笔记；纯Python标准库本地回环服务+CSRF令牌校验，零Node依赖。
+- **按需FFmpeg弹幕高能故事板、均匀拼图、精准抽帧、纯音频与短片段（`bili_media`）**：
+  - `mode="peaks"`：分析全片弹幕密度曲线（并对“高能/截图/记笔记/总结/PPT”等高信息词做轻量加权），通过HTTP Range-Seek精准跳帧直击6个间距合理的最高能时刻，贴上时间戳与弹幕热度标签拼成**单张约130KB的高能6宫格故事板**，并附带各高能点代表弹幕。
+  - `mode="storyboard"`：通过HTTP Range-Seek等间隔抽取6张关键帧、贴上`MM:SS`时间戳标签并拼成**单张约130KB的省流缩略图拼图**，AI只需看1张图就能扫清整条视频的画面结构，再精准定位抽高清原帧。
   - `mode="frames"`：直接对 B 站 DASH 流按时间戳 Range-Seek 精准抽帧（如 `["03:20", "08:45"]`），无需下载整条视频。
   - `mode="audio"`：遇到无字幕视频时提取轻量 `.m4a` 音轨，Antigravity 原生 `read_file` 可直接听懂，无需额外折腾本地 Whisper。
   - `mode="clip"`：按需截取不超过 120 秒的短片供原生视频理解。
@@ -74,7 +76,7 @@ python scripts/install.py install
 | `bili_extract` | 提取元数据、章节分段与有界字幕切片（支持 `overview` / `cursor` / `at_time` / `query`） |
 | `bili_comments` | 抓取置顶、`hot`（热评）或 `latest`（最新评论）及高赞楼中楼 |
 | `bili_danmaku` | 均匀采样带时间戳的弹幕时间轴 |
-| `bili_media` | 按需调用 FFmpeg 提取关键帧（JPG）、时间戳拼图（`storyboard`）、轻量音频（`.m4a`）或短视频片段（`.mp4`） |
+| `bili_media` | 按需调用FFmpeg提取弹幕高能拼图（`peaks`）、均匀时间戳拼图（`storyboard`）、关键帧（JPG）、轻量音频（`.m4a`）或短视频片段（`.mp4`） |
 | `bili_search` | WBI 签名站内视频搜索（支持综合 / 最新 / 播放 / 收藏排序） |
 | `bili_list` | 只读拉取观看历史（`history`）、稍后再看（`toview`）、收藏夹（`fav`）与 UP 主投稿（`user`） |
 | `bili_doctor` | 检查本地登录态、WBI 签名连通性、FFmpeg 与缓存状态 |

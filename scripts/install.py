@@ -21,6 +21,7 @@ COPY_ITEMS = [
     "assets",
     "skills",
     "rules",
+    "sidecars",
     "scripts",
     "src",
 ]
@@ -44,6 +45,15 @@ def _write_mcp_config(plugin_dir: Path, python_exe: Path) -> None:
     (plugin_dir / "mcp_config.json").write_text(
         json.dumps(config, indent=2) + "\n", encoding="utf-8"
     )
+
+
+def _patch_sidecar_config(plugin_dir: Path, python_exe: Path) -> None:
+    sc_path = plugin_dir / "sidecars" / "bili_pane" / "sidecar.json"
+    if not sc_path.is_file():
+        return
+    cfg = json.loads(sc_path.read_text(encoding="utf-8"))
+    cfg["command"] = str(python_exe)
+    sc_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def install(
@@ -91,6 +101,7 @@ def install(
         subprocess.run([str(chosen_py), "-m", "pip", "install", "-q", str(target_dir)], check=True)
 
     _write_mcp_config(target_dir, chosen_py)
+    _patch_sidecar_config(target_dir, chosen_py)
     print(f"Installed agy-bili plugin to {target_dir}")
     print(f"MCP Python command: {chosen_py}")
 

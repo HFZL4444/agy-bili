@@ -1,8 +1,8 @@
 {
   "name": "agy-bili",
   "displayName": "AGY Bili Reader",
-  "version": "0.3.0",
-  "description": "100% read-only, transcript-first Bilibili plugin & MCP server for Antigravity: direct-first proxy resilience, persistent QR login with auto-refresh, subtitles + official AI summary, hot/latest comment radar, search, history/watch-later/favorites/UP feeds, and on-demand FFmpeg storyboards/frames/audio/clips.",
+  "version": "0.4.0",
+  "description": "100% read-only, transcript-first Bilibili plugin, Sidebar UI workbench & MCP server for Antigravity: visual QR login & history panel, danmaku-peak storyboard keyframes, direct-first proxy resilience, official AI summary, hot/latest comment radar, and Obsidian note export.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "HFZL4444",

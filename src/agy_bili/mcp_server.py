@@ -148,12 +148,13 @@ async def bili_media(
     Args:
         url: Bilibili video URL, b23.tv link, or BV ID.
         mode: "frames" (capture sharp JPGs at `timestamps`), "storyboard" (stitch `count` evenly-spaced
-            timestamped frames into one low-token contact-sheet JPG), "audio" (lightweight .m4a for native
-            listening when a video lacks subtitles), or "clip" (short <=120s .mp4 segment).
+            timestamped frames into one low-token contact-sheet JPG), "peaks" (detect the `count` highest
+            danmaku-density moments and stitch them into one highlight contact sheet), "audio" (lightweight
+            .m4a for native listening when a video lacks subtitles), or "clip" (short <=120s .mp4 segment).
         timestamps: List of timestamps (seconds or "MM:SS") when mode="frames" (max 8).
         start_time: Optional start timestamp for mode="clip", "storyboard", or segment audio.
         duration_sec: Clip, storyboard window, or audio segment length in seconds.
-        count: Number of frames in storyboard contact sheet (2-9, default 6).
+        count: Number of frames in storyboard / peaks contact sheet (2-9, default 6).
         page: Optional multi-part index (1-based).
     """
     try:
