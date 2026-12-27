@@ -717,7 +717,7 @@ async function startQrLogin() {
       try {
         const p = await api('/api/login/poll', { method: 'POST', body: { qrcode_key: key } });
         const st = document.getElementById('qrStatusText');
-        if (p.status === 'success') {
+        if (p.status === 'logged_in' || p.status === 'success') {
           clearInterval(pollTimer); pollTimer = null;
           if (st) st.textContent = '登录成功！已启用本地自动续期。';
           toast('B站登录成功！');

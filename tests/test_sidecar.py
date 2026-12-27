@@ -95,5 +95,44 @@ def test_sidebar_html_matches_backend_field_contracts() -> None:
         "v.subtitle_source",
         "/api/series",
         "noteAllParts",
+        "logged_in",
     ):
         assert key in html, f"Expected canonical backend key {key!r} in sidecar UI"
+
+
+def test_sidecar_login_start_embeds_qr_data_uri(tmp_path: Path, monkeypatch) -> None:
+    client = BiliClient(data_dir=tmp_path)
+    qr_file = tmp_path / "login-qr.png"
+    qr_file.write_bytes(b"\x89PNG\r\n\x1a\nfakeqr")
+
+    async def _fake_start_qr() -> dict[str, object]:
+        return {
+            "status": "pending_scan",
+            "qrcode_key": "fake_key_123",
+            "qr_url": "https://passport.bilibili.com/h5-app/passport/login/scan?navhide=1",
+            "qr_image_path": str(qr_file),
+            "qr_ascii": "██",
+        }
+
+    monkeypatch.setattr(client.auth, "start_qr_login", _fake_start_qr)
+    app = SidecarApp(client=client, port=0, side_token="qr-test-token")
+    thread = threading.Thread(target=app.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+    thread.start()
+    try:
+        req = urllib.request.Request(
+            f"{app.origin}/api/login/start",
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "X-Sidecar-Token": "qr-test-token",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["ok"] is True
+            assert data["qrcode_key"] == "fake_key_123"
+            assert str(data.get("qr_data_uri", "")).startswith("data:image/png;base64,")
+    finally:
+        app.close()
+        thread.join(timeout=2.0)

@@ -295,8 +295,8 @@ class SidecarApp:
                     body = self._read_json_body()
 
                     if path == "/api/login/start":
-                        res = app.runner.run(app.client.auth.start_qr_login(), timeout=20.0)
-                        qr_png = Path(str(res.get("qr_png_path") or ""))
+                        res = app.runner.run(app.client.auth.start_qr_login(), timeout=25.0)
+                        qr_png = Path(str(res.get("qr_image_path") or res.get("qr_png_path") or ""))
                         if qr_png.is_file():
                             b64 = base64.b64encode(qr_png.read_bytes()).decode("ascii")
                             res["qr_data_uri"] = f"data:image/png;base64,{b64}"

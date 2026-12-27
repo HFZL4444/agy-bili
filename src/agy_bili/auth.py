@@ -23,6 +23,8 @@ DEFAULT_USER_AGENT = (
 
 DEFAULT_HEADERS = {
     "User-Agent": DEFAULT_USER_AGENT,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     "Referer": "https://www.bilibili.com/",
     "Origin": "https://www.bilibili.com",
 }
@@ -234,12 +236,65 @@ class AuthManager:
 
     async def start_qr_login(self) -> dict[str, Any]:
         """Request a Bilibili Web QR code and save PNG + ASCII representation locally."""
-        async with make_httpx_client(timeout=15.0) as client:
-            resp = await client.get(
-                "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
+        anon_cookies = await self.ensure_anon_cookies()
+        req_headers = dict(DEFAULT_HEADERS)
+        req_headers["Referer"] = "https://passport.bilibili.com/login"
+        req_headers["Origin"] = "https://passport.bilibili.com"
+        if anon_cookies:
+            req_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in anon_cookies.items() if v)
+
+        qr_endpoint = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
+        qr_params = {"source": "main-fe-header"}
+
+        async def _request_qr(*, trust_env_override: bool | None = None) -> dict[str, Any]:
+            if trust_env_override is None:
+                client_cm = make_httpx_client(headers=req_headers, timeout=20.0)
+            else:
+                client_cm = httpx.AsyncClient(
+                    headers=req_headers,
+                    timeout=20.0,
+                    follow_redirects=True,
+                    trust_env=trust_env_override,
+                )
+            async with client_cm as client:
+                resp = await client.get(qr_endpoint, params=qr_params)
+                if resp.status_code == 412:
+                    raise RuntimeError(
+                        "HTTP 412 (Bilibili risk-control blocked this IP from passport.bilibili.com). "
+                        "If you are on an overseas/datacenter IP, set AGY_BILI_PROXY to a residential/CN/HK/JP proxy "
+                        "or try again later."
+                    )
+                resp.raise_for_status()
+                try:
+                    return resp.json()
+                except ValueError as exc:
+                    snippet = resp.text[:160].replace("\n", " ")
+                    raise RuntimeError(
+                        f"Bilibili passport returned non-JSON response (HTTP {resp.status_code}): {snippet}"
+                    ) from exc
+
+        cfg = get_proxy_settings()
+        try:
+            payload = await _request_qr()
+        except Exception as first_exc:
+            # If default direct mode failed and system proxy env vars exist, try one fallback via system proxy
+            has_sys_proxy = any(
+                os.environ.get(k)
+                for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
             )
-            resp.raise_for_status()
-            payload = resp.json()
+            if cfg["mode"] == "direct" and has_sys_proxy:
+                try:
+                    payload = await _request_qr(trust_env_override=True)
+                except Exception as second_exc:
+                    raise RuntimeError(
+                        f"Failed to generate QR code (direct: {first_exc}; system proxy fallback: {second_exc}). "
+                        "Overseas/US IPs may be throttled by passport.bilibili.com — try setting AGY_BILI_PROXY=http://<proxy>."
+                    ) from second_exc
+            else:
+                raise RuntimeError(
+                    f"Failed to generate QR code: {first_exc}. "
+                    "If you are on an overseas/US IP or behind a corporate proxy, try setting AGY_BILI_PROXY=system or a proxy URL."
+                ) from first_exc
 
         if payload.get("code") != 0 or not payload.get("data"):
             raise RuntimeError(f"Failed to generate QR code: {payload}")
@@ -282,6 +337,7 @@ class AuthManager:
         return {
             "status": "pending_scan",
             "qrcode_key": qrcode_key,
+            "qr_url": qr_url,
             "qr_image_path": str(self.qr_image_path),
             "qr_ascii": "\n".join(ascii_lines),
             "instructions": (
