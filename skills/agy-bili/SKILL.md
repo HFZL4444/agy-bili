@@ -24,8 +24,13 @@ Follow this layered reading workflow to maximize accuracy while saving 90%+ mult
 
 ## 4. On-Demand Visuals & No-Subtitle Audio (`bili_media` + Native `read_file`)
 - **No subtitles available**: Call `bili_media(url=..., mode="audio")` to extract a lightweight `.m4a` audio file, then inspect it natively with `read_file(Path=..., AudioOptions=...)` (no local Whisper install required).
-- **Charts, slides, forms, or code shown on screen**: Identify exact timestamps from the transcript, call `bili_media(url=..., mode="frames", timestamps=["03:20", "05:45"])` (or `mode="clip", start_time="03:15", duration_sec=30` for motion/steps), then inspect the returned local image/video path with `read_file`.
+- **Quick visual scan of slide decks / UI tutorials**: Call `bili_media(url=..., mode="storyboard", count=6)` to stitch 6 evenly spaced, timestamp-labeled frames into ONE contact-sheet JPG, inspect it with `read_file`, then zoom into exact timestamps using `mode="frames"`.
+- **Charts, slides, forms, or code at known timestamps**: Call `bili_media(url=..., mode="frames", timestamps=["03:20", "05:45"])` (or `mode="clip", start_time="03:15", duration_sec=30` for motion/steps), then inspect the returned local image/video path with `read_file`.
 - Only call `bili_danmaku` when the user explicitly asks about audience reactions or bullet comments.
 
-## 5. Diagnostics
+## 5. Discovery & Feeds (`bili_search`, `bili_list`)
+- Use `bili_search(keyword=..., sort="latest"|"views"|"relevance")` when the user asks you to find tutorials, reviews, or discussions on Bilibili, then drill into top hits with `bili_extract` + `bili_comments(sort="latest")`.
+- Use `bili_list(source="toview")` to triage the user's Watch Later backlog, `bili_list(source="fav")` to browse Favorite folders (pass `target=<media_id>` for videos inside a folder), or `bili_list(source="user", target=<uid_or_space_url>)` for an UP's recent uploads.
+
+## 6. Diagnostics
 - If any call fails unexpectedly, run `bili_doctor()` to check login status, WBI signing reachability, and FFmpeg availability.

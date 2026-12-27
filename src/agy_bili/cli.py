@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -148,12 +149,13 @@ def comments_cmd(
 @app.command("media")
 def media_cmd(
     url: Annotated[str, typer.Argument(help="Bilibili video URL, b23.tv link, or BV ID.")],
-    mode: Annotated[str, typer.Option("--mode", "-m", help="frames, audio, or clip.")] = "frames",
+    mode: Annotated[str, typer.Option("--mode", "-m", help="frames, storyboard, audio, or clip.")] = "frames",
     at: Annotated[list[str] | None, typer.Option("--at", help="Timestamp(s) for frames or start time.")] = None,
     duration: Annotated[float, typer.Option("--duration", "-d", help="Segment length in seconds.")] = 30.0,
+    count: Annotated[int, typer.Option("--count", "-c", help="Frame count for storyboard grid (2-9).")] = 6,
     page: Annotated[int | None, typer.Option("--page", "-p", help="Part number (1-based).")] = None,
 ) -> None:
-    """Extract keyframes, lightweight audio (.m4a), or short clips (.mp4) via FFmpeg."""
+    """Extract keyframes, storyboard grids, lightweight audio (.m4a), or short clips (.mp4) via FFmpeg."""
     client = BiliClient()
     start_t = at[0] if at else None
     res = asyncio.run(
@@ -163,10 +165,58 @@ def media_cmd(
             timestamps=at,
             start_time=start_t,
             duration_sec=duration,
+            count=count,
             page=page,
         )
     )
     typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("search")
+def search_cmd(
+    keyword: Annotated[str, typer.Argument(help="Search keyword.")],
+    sort: Annotated[str, typer.Option("--sort", "-s", help="relevance, latest, views, danmaku, or favorites.")] = "relevance",
+    limit: Annotated[int, typer.Option("--limit", "-n", help="Max results (1-30).")] = 10,
+    page: Annotated[int, typer.Option("--page", "-p", help="Page number (1-based).")] = 1,
+) -> None:
+    """Search Bilibili videos by keyword."""
+    client = BiliClient()
+    res = asyncio.run(client.search_videos(keyword, sort=sort, limit=limit, page=page))
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("list")
+def list_cmd(
+    source: Annotated[str, typer.Argument(help="toview (Watch Later), fav (Favorites), or user (UP uploads).")] = "toview",
+    target: Annotated[str | None, typer.Option("--target", "-t", help="UP UID / space URL (for user) or folder media_id (for fav).")] = None,
+    sort: Annotated[str, typer.Option("--sort", "-s", help="latest, views, or favorites (for user).")] = "latest",
+    limit: Annotated[int, typer.Option("--limit", "-n", help="Max videos (1-30).")] = 15,
+    page: Annotated[int, typer.Option("--page", "-p", help="Page number (1-based).")] = 1,
+) -> None:
+    """List videos from Watch Later, Favorites folders, or a specific UP uploader."""
+    client = BiliClient()
+    res = asyncio.run(
+        client.list_videos(source=source, target=target, sort=sort, limit=limit, page=page)
+    )
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("note")
+def note_cmd(
+    url: Annotated[str, typer.Argument(help="Bilibili video URL, b23.tv link, or BV ID.")],
+    output: Annotated[Path | None, typer.Option("--output", "-o", help="Write Markdown note to this file path.")] = None,
+    page: Annotated[int | None, typer.Option("--page", "-p", help="Part number (1-based).")] = None,
+    comments: Annotated[bool, typer.Option("--comments/--no-comments", help="Include hot & latest comments.")] = True,
+) -> None:
+    """Export an Obsidian/Notion-ready Markdown note with metadata, chapters, transcript, and comments."""
+    client = BiliClient()
+    md = asyncio.run(client.export_markdown_note(url, page=page, include_comments=comments))
+    if output:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(md, encoding="utf-8")
+        typer.secho(f"Exported Markdown note -> {output}", fg=typer.colors.GREEN)
+    else:
+        typer.echo(md)
 
 
 @app.command("doctor")

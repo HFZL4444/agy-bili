@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import math
 import shutil
 import subprocess
 import time
@@ -13,10 +14,18 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from PIL import Image, ImageDraw
 
 from agy_bili.auth import DEFAULT_USER_AGENT, AuthManager, get_data_dir
 from agy_bili.transcript import SubtitleCue, slice_transcript
-from agy_bili.url_utils import format_timestamp, parse_timestamp, resolve_video_target
+from agy_bili.url_utils import (
+    format_timestamp,
+    parse_media_id,
+    parse_mid,
+    parse_timestamp,
+    resolve_video_target,
+    strip_html_tags,
+)
 from agy_bili.wbi import WbiKeyStore, sign_wbi_params
 
 _CACHE_TTL_SEC = 3600
@@ -581,12 +590,13 @@ class BiliClient:
         url_or_id: str,
         *,
         mode: str = "frames",
-        timestamps: list[str | float] | None = None,
-        start_time: str | float | None = None,
+        timestamps: list[str | int | float] | None = None,
+        start_time: str | int | float | None = None,
         duration_sec: float = 30.0,
+        count: int = 6,
         page: int | None = None,
     ) -> dict[str, Any]:
-        """Extract on-demand keyframes, lightweight audio (.m4a), or short clips (.mp4) via FFmpeg."""
+        """Extract on-demand keyframes, storyboard grids, lightweight audio (.m4a), or short clips (.mp4)."""
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
             raise RuntimeError(
@@ -746,7 +756,411 @@ class BiliClient:
                 "hint": "Inspect this clip natively via read_file(Path=..., VideoOptions=...).",
             }
 
-        raise ValueError(f"Unsupported media mode: {mode!r}. Use 'frames', 'audio', or 'clip'.")
+        if mode == "storyboard":
+            if not video_url:
+                raise RuntimeError("No playable video stream returned by Bilibili playurl API.")
+            tile_count = max(2, min(int(count), 9))
+            total_dur = max(1.0, float(bundle.get("duration_sec") or 60.0))
+
+            if start_time is not None:
+                win_start = min(parse_timestamp(start_time), max(0.0, total_dur - 1.0))
+                win_end = min(total_dur - 0.5, win_start + max(4.0, float(duration_sec)))
+            else:
+                win_start = total_dur * 0.05 if total_dur > 20 else 0.5
+                win_end = total_dur * 0.95 if total_dur > 20 else max(win_start + 1.0, total_dur - 0.5)
+
+            if win_end <= win_start:
+                win_end = min(total_dur, win_start + 1.0)
+
+            step = (win_end - win_start) / float(tile_count - 1) if tile_count > 1 else 0.0
+            ts_list = [round(win_start + i * step, 2) for i in range(tile_count)]
+
+            tile_paths: list[tuple[float, Path]] = []
+            for idx, sec in enumerate(ts_list):
+                tile_jpg = out_dir / f"_tile_{idx}_{int(round(sec))}s.jpg"
+                cmd = [
+                    ffmpeg_bin,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-headers",
+                    ff_headers,
+                    "-ss",
+                    f"{sec:.2f}",
+                    "-i",
+                    video_url,
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=480:-2",
+                    "-q:v",
+                    "4",
+                    str(tile_jpg),
+                ]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+                if proc.returncode == 0 and tile_jpg.is_file():
+                    tile_paths.append((sec, tile_jpg))
+
+            if not tile_paths:
+                raise RuntimeError("FFmpeg failed to capture any frames for the storyboard grid.")
+
+            cols = 3 if len(tile_paths) >= 5 else 2
+            rows = math.ceil(len(tile_paths) / cols)
+            loaded_tiles: list[tuple[float, Image.Image]] = []
+            try:
+                for sec, p in tile_paths:
+                    with Image.open(p) as im:
+                        loaded_tiles.append((sec, im.convert("RGB")))
+
+                tile_w = max(im.width for _, im in loaded_tiles)
+                tile_h = max(im.height for _, im in loaded_tiles)
+                pad = 8
+                canvas_w = cols * tile_w + (cols + 1) * pad
+                canvas_h = rows * tile_h + (rows + 1) * pad
+                canvas = Image.new("RGB", (canvas_w, canvas_h), (18, 22, 30))
+                draw = ImageDraw.Draw(canvas)
+
+                for idx, (sec, tile_im) in enumerate(loaded_tiles):
+                    r_idx, c_idx = divmod(idx, cols)
+                    x = pad + c_idx * (tile_w + pad)
+                    y = pad + r_idx * (tile_h + pad)
+                    canvas.paste(tile_im, (x, y))
+                    label = format_timestamp(sec)
+                    box_w = max(56, len(label) * 9 + 14)
+                    draw.rectangle([x + 6, y + 6, x + 6 + box_w, y + 28], fill=(15, 23, 42))
+                    draw.text((x + 13, y + 11), label, fill=(248, 250, 252))
+
+                out_grid = out_dir / f"storyboard_{int(round(win_start))}s_{len(loaded_tiles)}x.jpg"
+                canvas.save(out_grid, format="JPEG", quality=86)
+            finally:
+                for _, p in tile_paths:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+
+            return {
+                "bvid": bvid,
+                "mode": "storyboard",
+                "grid": f"{cols}x{rows}",
+                "timestamps": [format_timestamp(sec) for sec, _ in tile_paths],
+                "path": str(out_grid),
+                "bytes": out_grid.stat().st_size,
+                "hint": "Inspect this single contact-sheet image via read_file(Path=...) to scan the video visually before zooming into specific timestamps with mode='frames'.",
+            }
+
+        raise ValueError(
+            f"Unsupported media mode: {mode!r}. Use 'frames', 'storyboard', 'audio', or 'clip'."
+        )
+
+    async def search_videos(
+        self,
+        keyword: str,
+        *,
+        sort: str = "relevance",
+        limit: int = 10,
+        page: int = 1,
+    ) -> dict[str, Any]:
+        """Search Bilibili videos via WBI-signed search API."""
+        order_map = {
+            "relevance": "totalrank",
+            "totalrank": "totalrank",
+            "latest": "pubdate",
+            "pubdate": "pubdate",
+            "views": "click",
+            "click": "click",
+            "danmaku": "dm",
+            "dm": "dm",
+            "favorites": "stow",
+            "stow": "stow",
+        }
+        order = order_map.get(sort.strip().lower(), "totalrank")
+        limit = max(1, min(int(limit), 30))
+        page = max(1, int(page))
+
+        state, _ = await self.auth.ensure_fresh_session()
+        async with await self._build_authed_client(state, timeout=20.0) as client:
+            res = await self._wbi_get(
+                client,
+                "https://api.bilibili.com/x/web-interface/wbi/search/type",
+                {
+                    "search_type": "video",
+                    "keyword": keyword.strip(),
+                    "order": order,
+                    "page": page,
+                    "page_size": limit,
+                },
+            )
+            if res.get("code") != 0:
+                raise RuntimeError(
+                    f"Bilibili search API error (code={res.get('code')}): {res.get('message')}"
+                )
+            data = res.get("data") or {}
+            raw_items = data.get("result") or []
+            results: list[dict[str, Any]] = []
+            for item in raw_items[:limit]:
+                bvid = str(item.get("bvid") or "")
+                desc = strip_html_tags(str(item.get("description") or ""))
+                if len(desc) > 220:
+                    desc = desc[:220] + "..."
+                results.append(
+                    {
+                        "bvid": bvid,
+                        "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else str(item.get("arcurl") or ""),
+                        "title": strip_html_tags(str(item.get("title") or "")),
+                        "author": str(item.get("author") or ""),
+                        "mid": int(item.get("mid") or 0),
+                        "pubdate": _fmt_unix(item.get("pubdate")),
+                        "duration": str(item.get("duration") or ""),
+                        "views": int(item.get("play") or 0),
+                        "favorites": int(item.get("favorites") or 0),
+                        "comments": int(item.get("review") or 0),
+                        "desc": desc,
+                    }
+                )
+            return {
+                "keyword": keyword.strip(),
+                "sort": order,
+                "page": page,
+                "total_results": int(data.get("numResults") or len(results)),
+                "returned_count": len(results),
+                "results": results,
+            }
+
+    async def list_videos(
+        self,
+        *,
+        source: str = "toview",
+        target: str | int | None = None,
+        sort: str = "latest",
+        limit: int = 15,
+        page: int = 1,
+    ) -> dict[str, Any]:
+        """Read-only feed reader for Watch Later (`toview`), Favorites (`fav`), or UP uploads (`user`)."""
+        src = source.strip().lower()
+        limit = max(1, min(int(limit), 30))
+        page = max(1, int(page))
+        state, _ = await self.auth.ensure_fresh_session()
+
+        async with await self._build_authed_client(state, timeout=20.0) as client:
+            if src == "toview":
+                if not state.is_logged_in:
+                    raise RuntimeError("Watch Later (toview) requires QR login. Run bili_login(action='start').")
+                resp = await client.get("https://api.bilibili.com/x/v2/history/toview/web")
+                resp.raise_for_status()
+                payload = resp.json()
+                if payload.get("code") != 0:
+                    raise RuntimeError(
+                        f"Bilibili toview API error (code={payload.get('code')}): {payload.get('message')}"
+                    )
+                raw_list = (payload.get("data") or {}).get("list") or []
+                start = (page - 1) * limit
+                sliced = raw_list[start : start + limit]
+                items = []
+                for v in sliced:
+                    bvid = str(v.get("bvid") or "")
+                    owner = v.get("owner") or {}
+                    stat = v.get("stat") or {}
+                    items.append(
+                        {
+                            "bvid": bvid,
+                            "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else "",
+                            "title": str(v.get("title") or ""),
+                            "uploader": str(owner.get("name") or ""),
+                            "duration": format_timestamp(float(v.get("duration") or 0)),
+                            "pubdate": _fmt_unix(v.get("pubdate")),
+                            "added_at": _fmt_unix(v.get("add_at")),
+                            "views": int(stat.get("view") or 0),
+                        }
+                    )
+                return {
+                    "source": "toview",
+                    "total_count": len(raw_list),
+                    "page": page,
+                    "returned_count": len(items),
+                    "videos": items,
+                }
+
+            if src == "user":
+                if target is None or not str(target).strip():
+                    raise ValueError("source='user' requires `target` (UP user UID or space.bilibili.com URL).")
+                mid = parse_mid(target)
+                order_map = {"latest": "pubdate", "pubdate": "pubdate", "views": "click", "click": "click", "favorites": "stow", "stow": "stow"}
+                order = order_map.get(sort.strip().lower(), "pubdate")
+                res = await self._wbi_get(
+                    client,
+                    "https://api.bilibili.com/x/space/wbi/arc/search",
+                    {"mid": mid, "ps": limit, "pn": page, "order": order},
+                )
+                if res.get("code") != 0:
+                    raise RuntimeError(
+                        f"Bilibili user videos API error (code={res.get('code')}): {res.get('message')}"
+                    )
+                data = res.get("data") or {}
+                vlist = ((data.get("list") or {}).get("vlist")) or []
+                total_cnt = int((data.get("page") or {}).get("count") or len(vlist))
+                items = []
+                for v in vlist[:limit]:
+                    bvid = str(v.get("bvid") or "")
+                    items.append(
+                        {
+                            "bvid": bvid,
+                            "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else "",
+                            "title": str(v.get("title") or ""),
+                            "uploader": str(v.get("author") or ""),
+                            "duration": str(v.get("length") or ""),
+                            "pubdate": _fmt_unix(v.get("created")),
+                            "views": int(v.get("play") or 0),
+                            "comments": int(v.get("comment") or 0),
+                        }
+                    )
+                return {
+                    "source": "user",
+                    "mid": mid,
+                    "sort": order,
+                    "total_count": total_cnt,
+                    "page": page,
+                    "returned_count": len(items),
+                    "videos": items,
+                }
+
+            if src == "fav":
+                if target is None or not str(target).strip():
+                    if not state.is_logged_in or not state.mid:
+                        raise RuntimeError("Listing your own favorite folders requires QR login (or pass a public folder media_id in `target`).")
+                    resp = await client.get(
+                        "https://api.bilibili.com/x/v3/fav/folder/created/list-all",
+                        params={"up_mid": state.mid},
+                    )
+                    resp.raise_for_status()
+                    payload = resp.json()
+                    if payload.get("code") != 0:
+                        raise RuntimeError(
+                            f"Bilibili fav folders API error (code={payload.get('code')}): {payload.get('message')}"
+                        )
+                    folders = (payload.get("data") or {}).get("list") or []
+                    return {
+                        "source": "fav_folders",
+                        "total_folders": len(folders),
+                        "folders": [
+                            {
+                                "media_id": int(f.get("id") or 0),
+                                "title": str(f.get("title") or ""),
+                                "media_count": int(f.get("media_count") or 0),
+                            }
+                            for f in folders
+                        ],
+                        "hint": "Pass any folder's `media_id` as `target` to list videos inside that folder.",
+                    }
+
+                media_id = parse_media_id(target)
+                resp = await client.get(
+                    "https://api.bilibili.com/x/v3/fav/resource/list",
+                    params={"media_id": media_id, "ps": min(limit, 20), "pn": page, "platform": "web"},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                if payload.get("code") != 0:
+                    raise RuntimeError(
+                        f"Bilibili fav resource API error (code={payload.get('code')}): {payload.get('message')}"
+                    )
+                data = payload.get("data") or {}
+                info = data.get("info") or {}
+                medias = data.get("medias") or []
+                items = []
+                for m in medias[:limit]:
+                    bvid = str(m.get("bvid") or m.get("bv_id") or "")
+                    upper = m.get("upper") or {}
+                    cnt = m.get("cnt_info") or {}
+                    items.append(
+                        {
+                            "bvid": bvid,
+                            "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else "",
+                            "title": str(m.get("title") or ""),
+                            "uploader": str(upper.get("name") or ""),
+                            "duration": format_timestamp(float(m.get("duration") or 0)),
+                            "fav_time": _fmt_unix(m.get("fav_time")),
+                            "views": int(cnt.get("play") or 0),
+                        }
+                    )
+                return {
+                    "source": "fav",
+                    "media_id": media_id,
+                    "folder_title": str(info.get("title") or ""),
+                    "total_count": int(info.get("media_count") or len(items)),
+                    "page": page,
+                    "returned_count": len(items),
+                    "videos": items,
+                }
+
+        raise ValueError(f"Unsupported list source: {source!r}. Use 'toview', 'fav', or 'user'.")
+
+    async def export_markdown_note(
+        self,
+        url_or_id: str,
+        *,
+        page: int | None = None,
+        include_comments: bool = True,
+        comment_limit: int = 8,
+    ) -> str:
+        """Render a clean, Obsidian/Notion-ready Markdown note with metadata, chapters, transcript, and comments."""
+        bundle = await self.fetch_video_bundle(url_or_id, page=page)
+        title = bundle["title"].replace('"', "'")
+        lines = [
+            "---",
+            f'title: "{title}"',
+            f"bvid: {bundle['bvid']}",
+            f"uploader: {bundle['uploader']}",
+            f"pubdate: {bundle['pubdate']}",
+            f"duration: {bundle['duration_text']}",
+            f"url: {bundle['url']}",
+            "---",
+            "",
+            f"# {bundle['title']}",
+            "",
+            f"- **UP 主**：{bundle['uploader']} · **发布时间**：{bundle['pubdate']} · **时长**：{bundle['duration_text']}",
+            f"- **链接**：{bundle['url']}",
+            f"- **字幕来源**：{bundle['subtitle_source']}",
+            "",
+        ]
+
+        if bundle.get("desc"):
+            lines += ["## 视频简介", "", bundle["desc"], ""]
+
+        if bundle.get("chapters"):
+            lines += ["## 章节导航", ""]
+            for ch in bundle["chapters"]:
+                lines.append(f"- `{ch['time']}` {ch['title']}")
+            lines.append("")
+
+        cues = bundle.get("cues") or []
+        lines += ["## 完整字幕文稿", ""]
+        if cues:
+            for c in cues:
+                lines.append(f"- `[{format_timestamp(c['start'])}]` {c['text']}")
+        else:
+            lines.append(bundle.get("subtitle_note") or "（该视频暂无可用字幕）")
+        lines.append("")
+
+        if include_comments:
+            try:
+                hot = await self.fetch_comments(url_or_id, sort="hot", limit=comment_limit)
+                latest = await self.fetch_comments(url_or_id, sort="latest", limit=comment_limit)
+                lines += ["## 精选热评", ""]
+                for item in hot.get("pinned", []) + hot.get("comments", []):
+                    lines.append(
+                        f"- **{item['author']}**（{item['time']} · 👍 {item['likes']}）：{item['content'].replace(chr(10), ' ')}"
+                    )
+                lines += ["", "## 最新评论（时效与避坑参考）", ""]
+                for item in latest.get("comments", []):
+                    lines.append(
+                        f"- **{item['author']}**（{item['time']}）：{item['content'].replace(chr(10), ' ')}"
+                    )
+                lines.append("")
+            except Exception as exc:
+                lines += ["## 评论区", "", f"（评论拉取失败：{exc}）", ""]
+
+        return "\n".join(lines)
 
     async def doctor(self) -> dict[str, Any]:
         """Run end-to-end health check of auth, WBI reachability, FFmpeg, and local storage."""

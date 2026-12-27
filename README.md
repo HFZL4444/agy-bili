@@ -11,11 +11,16 @@ Sending a `b23.tv` or `bilibili.com` link to an AI coding agent normally hits tw
 - **Scan Once, Stay Signed In**: Local Bilibili Web QR login stores `SESSDATA`, `bili_jct`, and `refresh_token` (`ac_time_value`) locally in `~/.agy-bili/login-state.json` and automatically performs RSA-OAEP-SHA256 `cookie/refresh` rotation before cookies expire—no F12 cookie hunting and no repeated scans.
 - **Cursor-Paged Subtitles & Chapters (`bili_extract`)**: Resolves `b23.tv` short links, mobile share text, `BV`/`av` IDs, and `?p=2` multi-part videos; fetches WBI-signed chapters and CC/AI subtitles with `overview`, `cursor` paging, `at_time` windows, and `query` keyword search.
 - **Hot & Latest Comments Radar (`bili_comments`)**: Fetches pinned comments, top hot comments, and **latest chronological comments + nested replies** so your agent catches real-world feedback like "this tutorial stopped working last week".
-- **On-Demand FFmpeg Keyframes, Audio & Clips (`bili_media`)**:
-  - `mode="frames"`: HTTP range-seeks directly to exact timestamps (e.g. `["03:20", "08:45"]`) without downloading the entire video, saving crisp JPGs for native inspection.
+- **On-Demand FFmpeg Keyframes, Storyboard Grids, Audio & Clips (`bili_media`)**:
+  - `mode="storyboard"`: Captures 6 evenly spaced frames via HTTP Range-Seek, stamps `MM:SS` labels, and stitches them into **one low-token contact-sheet JPG** so an agent can visually scan a whole video in a single image call.
+  - `mode="frames"`: HTTP Range-Seeks directly to exact timestamps (e.g. `["03:20", "08:45"]`) without downloading the entire video, saving crisp JPGs for native inspection.
   - `mode="audio"`: Extracts a lightweight `.m4a` track when a video has no subtitles—Antigravity's native `read_file` can listen directly without installing local Whisper.
   - `mode="clip"`: Extracts a short segment (`<= 120s`) for native video viewing.
-- **Ultra-Light Antigravity Plugin Footprint**: Ships `plugin.json`, `mcp_config.json`, `skills/agy-bili/SKILL.md`, and a sub-500-byte routing rule (`rules/AGENTS.md`) so it adds almost zero prompt overhead.
+- **Read-Only Discovery & Backlog Triage (`bili_search`, `bili_list`, `agy-bili note`)**:
+  - Search Bilibili videos by keyword (`relevance` / `latest` / `views` / `favorites`) via WBI-signed API.
+  - Browse your **Watch Later (`toview`)** backlog, **Favorites (`fav`)** folders, or any **UP uploader's (`user`)** recent videos.
+  - Export Obsidian/Notion-ready Markdown notes (`agy-bili note <url> -o paper_note.md`) with YAML frontmatter, chapters, full timestamped transcript, and hot/latest comments.
+- **100% Read-Only & Ultra-Light Plugin Footprint**: Zero write/bot actions (no auto-liking, commenting, or farming). Ships `plugin.json`, `mcp_config.json`, `skills/agy-bili/SKILL.md`, and a sub-500-byte routing rule (`rules/AGENTS.md`).
 
 ## Quick Install (Google Antigravity)
 
@@ -76,7 +81,9 @@ Add to your MCP config:
 | `bili_extract` | Metadata, chapters, and bounded transcript (`overview`, `cursor`, `at_time`, `query`) |
 | `bili_comments` | Pinned, `hot`, or `latest` comments with nested replies |
 | `bili_danmaku` | Evenly sampled timestamped on-screen danmaku |
-| `bili_media` | On-demand FFmpeg `frames` (JPG), `audio` (`.m4a`), or `clip` (`.mp4`) |
+| `bili_media` | On-demand FFmpeg `frames` (JPG), `storyboard` (contact sheet), `audio` (`.m4a`), or `clip` (`.mp4`) |
+| `bili_search` | WBI-signed Bilibili video search (`relevance`, `latest`, `views`, `favorites`) |
+| `bili_list` | Read-only Watch Later (`toview`), Favorites (`fav`), and UP uploads (`user`) feeds |
 | `bili_doctor` | Verify login validity, WBI signing reachability, FFmpeg, and local cache |
 
 ## Privacy & Compliance

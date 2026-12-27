@@ -140,17 +140,20 @@ async def bili_media(
     timestamps: list[str | int | float] | None = None,
     start_time: str | int | float | None = None,
     duration_sec: float = 30.0,
+    count: int = 6,
     page: int | None = None,
 ) -> str:
-    """Extract on-demand keyframes, lightweight audio (.m4a), or short clips (.mp4) via FFmpeg.
+    """Extract on-demand keyframes, storyboard contact sheets, lightweight audio (.m4a), or short clips (.mp4).
 
     Args:
         url: Bilibili video URL, b23.tv link, or BV ID.
-        mode: "frames" (capture sharp JPGs at `timestamps`), "audio" (lightweight .m4a for native listening
-            when a video lacks subtitles), or "clip" (short <=120s .mp4 segment for native video viewing).
+        mode: "frames" (capture sharp JPGs at `timestamps`), "storyboard" (stitch `count` evenly-spaced
+            timestamped frames into one low-token contact-sheet JPG), "audio" (lightweight .m4a for native
+            listening when a video lacks subtitles), or "clip" (short <=120s .mp4 segment).
         timestamps: List of timestamps (seconds or "MM:SS") when mode="frames" (max 8).
-        start_time: Start timestamp for mode="clip" or optional segment audio.
-        duration_sec: Clip or audio segment length in seconds (clip capped at 120s).
+        start_time: Optional start timestamp for mode="clip", "storyboard", or segment audio.
+        duration_sec: Clip, storyboard window, or audio segment length in seconds.
+        count: Number of frames in storyboard contact sheet (2-9, default 6).
         page: Optional multi-part index (1-based).
     """
     try:
@@ -160,7 +163,57 @@ async def bili_media(
             timestamps=timestamps,
             start_time=start_time,
             duration_sec=duration_sec,
+            count=count,
             page=page,
+        )
+        return _to_json(res)
+    except Exception as exc:
+        return _to_json({"error": str(exc)})
+
+
+@mcp.tool()
+async def bili_search(
+    keyword: str,
+    sort: str = "relevance",
+    limit: int = 10,
+    page: int = 1,
+) -> str:
+    """Search Bilibili videos by keyword (read-only, WBI-signed).
+
+    Args:
+        keyword: Search query string.
+        sort: One of "relevance" (default), "latest" (pubdate), "views" (click), "danmaku", or "favorites".
+        limit: Number of results to return (1-30).
+        page: Result page number (1-based).
+    """
+    try:
+        res = await _client.search_videos(keyword, sort=sort, limit=limit, page=page)
+        return _to_json(res)
+    except Exception as exc:
+        return _to_json({"error": str(exc)})
+
+
+@mcp.tool()
+async def bili_list(
+    source: str = "toview",
+    target: str | int | None = None,
+    sort: str = "latest",
+    limit: int = 15,
+    page: int = 1,
+) -> str:
+    """Read-only feed reader for Watch Later ("toview"), Favorites ("fav"), or an UP's uploads ("user").
+
+    Args:
+        source: "toview" (logged-in Watch Later backlog), "fav" (omit `target` to list your favorite folders,
+            or pass a folder `media_id` / favlist URL to list videos in it), or "user" (pass UP UID or space URL).
+        target: Required for source="user" (UID or space URL); optional media_id for source="fav".
+        sort: For source="user", one of "latest" (pubdate), "views" (click), or "favorites" (stow).
+        limit: Max videos to return (1-30).
+        page: Page number (1-based).
+    """
+    try:
+        res = await _client.list_videos(
+            source=source, target=target, sort=sort, limit=limit, page=page
         )
         return _to_json(res)
     except Exception as exc:

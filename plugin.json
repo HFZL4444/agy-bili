@@ -1,8 +1,8 @@
 {
   "name": "agy-bili",
   "displayName": "AGY Bili Reader",
-  "version": "0.1.0",
-  "description": "Transcript-first Bilibili video reader for Antigravity: persistent QR login with automatic cookie refresh, cursor-paged subtitles, hot/latest comment radar, danmaku sampling, and on-demand FFmpeg keyframes/audio/clips.",
+  "version": "0.2.0",
+  "description": "100% read-only, transcript-first Bilibili plugin & MCP server for Antigravity: persistent QR login with auto-refresh, cursor-paged subtitles, hot/latest comment radar, site search, watch-later/favorites/UP feeds, and on-demand FFmpeg keyframes/storyboards/audio/clips.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "HFZL4444",

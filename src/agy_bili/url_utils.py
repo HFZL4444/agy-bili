@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
@@ -13,6 +14,41 @@ from agy_bili.auth import DEFAULT_HEADERS
 _URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"'\]）)】]+")
 _BV_RE = re.compile(r"(BV[0-9A-Za-z]{10})")
 _AV_RE = re.compile(r"(?i)\bav(\d+)\b")
+_SPACE_MID_RE = re.compile(r"space\.bilibili\.com/(\d+)")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def strip_html_tags(text: str) -> str:
+    """Remove HTML highlight tags (e.g. `<em class='keyword'>`) and unescape entities."""
+    return html.unescape(_HTML_TAG_RE.sub("", text or "")).strip()
+
+
+def parse_mid(raw: str | int) -> int:
+    """Parse a Bilibili user UID from a bare integer or `space.bilibili.com/<mid>` URL."""
+    if isinstance(raw, int):
+        return raw
+    s = str(raw).strip()
+    if s.isdigit():
+        return int(s)
+    m = _SPACE_MID_RE.search(s)
+    if m:
+        return int(m.group(1))
+    raise ValueError(f"Could not extract Bilibili user mid from: {raw!r}")
+
+
+def parse_media_id(raw: str | int) -> int:
+    """Parse a Bilibili favorite folder media_id from a bare integer or `favlist?fid=...` URL."""
+    if isinstance(raw, int):
+        return raw
+    s = str(raw).strip()
+    if s.isdigit():
+        return int(s)
+    if s.startswith(("http://", "https://")):
+        qs = parse_qs(urlparse(s).query)
+        for key in ("fid", "media_id"):
+            if key in qs and qs[key] and qs[key][0].isdigit():
+                return int(qs[key][0])
+    raise ValueError(f"Could not extract Bilibili favorite folder media_id from: {raw!r}")
 
 
 @dataclass(slots=True)

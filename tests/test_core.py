@@ -9,7 +9,14 @@ from agy_bili.auth import AuthManager, LoginState, compute_correspond_path
 from agy_bili.client import BiliClient, _select_best_subtitle
 from agy_bili.mcp_server import mcp
 from agy_bili.transcript import SubtitleCue, slice_transcript
-from agy_bili.url_utils import format_timestamp, parse_timestamp, parse_video_id_sync
+from agy_bili.url_utils import (
+    format_timestamp,
+    parse_media_id,
+    parse_mid,
+    parse_timestamp,
+    parse_video_id_sync,
+    strip_html_tags,
+)
 from agy_bili.wbi import extract_wbi_key_from_url, get_mixin_key, sign_wbi_params
 
 
@@ -106,6 +113,8 @@ async def test_mcp_tools_registered() -> None:
         "bili_comments",
         "bili_danmaku",
         "bili_media",
+        "bili_search",
+        "bili_list",
         "bili_doctor",
     }.issubset(names)
 
@@ -136,4 +145,13 @@ def test_subtitle_language_selection_and_storage_cleanup(tmp_path: Path) -> None
     assert res["removed_files"] == 2
     assert not dummy_media.exists()
     assert not dummy_cache.exists()
+
+
+def test_search_and_feed_url_helpers() -> None:
+    assert strip_html_tags('<em class="keyword">Antigravity</em> &amp; B站插件') == "Antigravity & B站插件"
+    assert parse_mid("260538746") == 260538746
+    assert parse_mid("https://space.bilibili.com/260538746/video") == 260538746
+    assert parse_media_id("314923773") == 314923773
+    assert parse_media_id("https://space.bilibili.com/123/favlist?fid=314923773&ftype=create") == 314923773
+
 
