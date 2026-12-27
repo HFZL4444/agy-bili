@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import json
 import shutil
@@ -19,6 +20,8 @@ from agy_bili.url_utils import format_timestamp, parse_timestamp, resolve_video_
 from agy_bili.wbi import WbiKeyStore, sign_wbi_params
 
 _CACHE_TTL_SEC = 3600
+_MEDIA_TTL_SEC = 7 * 86400
+_MAX_DESC_CHARS = 1500
 
 
 def _fmt_unix(ts: int | float | None) -> str:
@@ -27,13 +30,22 @@ def _fmt_unix(ts: int | float | None) -> str:
     return datetime.datetime.fromtimestamp(int(ts)).strftime("%Y-%m-%d %H:%M")
 
 
-def _select_best_subtitle(subtitles: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Prefer human Chinese subtitles, then AI Chinese, then English, then first available."""
+def _select_best_subtitle(
+    subtitles: list[dict[str, Any]], *, preferred_lang: str | None = None
+) -> dict[str, Any] | None:
+    """Prefer requested language if given; else human Chinese > AI Chinese > English > first."""
     if not subtitles:
         return None
 
+    pref = preferred_lang.strip().lower() if preferred_lang else ""
+
     def _priority(item: dict[str, Any]) -> tuple[int, str]:
         lan = str(item.get("lan") or "").lower()
+        if pref:
+            if lan == pref or lan == f"ai-{pref}":
+                return (-2, lan)
+            if pref in lan:
+                return (-1, lan)
         if lan in ("zh-cn", "zh-hans", "zh-hk", "zh-tw"):
             return (0, lan)
         if lan == "ai-zh":
@@ -79,6 +91,43 @@ class BiliClient:
             encoding="utf-8",
         )
 
+    def cleanup_storage(self, *, max_age_sec: float = _MEDIA_TTL_SEC, force_all: bool = False) -> dict[str, Any]:
+        """Remove expired (or all) cached metadata and extracted FFmpeg media files."""
+        now = time.time()
+        removed_files = 0
+        freed_bytes = 0
+
+        for directory in (self.cache_dir, self.media_dir):
+            if not directory.is_dir():
+                continue
+            for item in directory.rglob("*"):
+                if not item.is_file():
+                    continue
+                try:
+                    st = item.stat()
+                    if force_all or (now - st.st_mtime) >= max_age_sec:
+                        freed_bytes += st.st_size
+                        item.unlink()
+                        removed_files += 1
+                except OSError:
+                    pass
+            for sub in sorted(directory.rglob("*"), reverse=True):
+                if sub.is_dir():
+                    try:
+                        sub.rmdir()
+                    except OSError:
+                        pass
+
+        return {
+            "removed_files": removed_files,
+            "freed_bytes": freed_bytes,
+            "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+        }
+
+    async def _build_authed_client(self, state: Any, *, timeout: float = 20.0) -> httpx.AsyncClient:
+        extra = None if state.is_logged_in else await self.auth.ensure_anon_cookies()
+        return self.auth.build_client(state, timeout=timeout, extra_cookies=extra)
+
     async def _wbi_get(
         self, client: httpx.AsyncClient, url: str, params: dict[str, Any]
     ) -> dict[str, Any]:
@@ -102,13 +151,16 @@ class BiliClient:
         url_or_id: str,
         *,
         page: int | None = None,
+        lang: str | None = None,
         refresh_cache: bool = False,
     ) -> dict[str, Any]:
         """Fetch and cache video metadata, chapters, and complete subtitle cues."""
+        self.cleanup_storage()
         state, refresh_info = await self.auth.ensure_fresh_session()
-        async with self.auth.build_client(state, timeout=20.0) as client:
+        lang_tag = f"_{lang.strip().lower()}" if lang and lang.strip() else ""
+        async with await self._build_authed_client(state, timeout=20.0) as client:
             target = await resolve_video_target(url_or_id, page_override=page, client=client)
-            cache_id = f"video_{target.bvid or target.aid}_p{target.page}"
+            cache_id = f"video_{target.bvid or target.aid}_p{target.page}{lang_tag}"
             if not refresh_cache:
                 cached = self._read_cache(cache_id)
                 if cached is not None and (cached.get("logged_in") or not state.is_logged_in):
@@ -168,7 +220,7 @@ class BiliClient:
                 subtitle_tracks = [
                     f"{s.get('lan')} ({s.get('lan_doc')})" for s in subs if s.get("lan")
                 ]
-                chosen = _select_best_subtitle(subs)
+                chosen = _select_best_subtitle(subs, preferred_lang=lang)
                 if chosen and chosen.get("subtitle_url"):
                     sub_url = str(chosen["subtitle_url"])
                     if sub_url.startswith("//"):
@@ -200,6 +252,10 @@ class BiliClient:
             except Exception as exc:
                 subtitle_note = f"Subtitle fetch warning: {exc}"
 
+            raw_desc = str(v.get("desc") or "").strip()
+            if len(raw_desc) > _MAX_DESC_CHARS:
+                raw_desc = raw_desc[:_MAX_DESC_CHARS] + "...(truncated)"
+
             stat = v.get("stat") or {}
             owner = v.get("owner") or {}
             bundle = {
@@ -224,7 +280,7 @@ class BiliClient:
                     }
                     for idx, p in enumerate(pages_raw[:30])
                 ],
-                "desc": str(v.get("desc") or "").strip(),
+                "desc": raw_desc,
                 "stats": {
                     "view": int(stat.get("view") or 0),
                     "like": int(stat.get("like") or 0),
@@ -250,17 +306,18 @@ class BiliClient:
         url_or_id: str,
         *,
         page: int | None = None,
+        lang: str | None = None,
         overview: bool = False,
         cursor: int = 0,
         max_chars: int = 4500,
-        at_time: str | float | None = None,
+        at_time: str | int | float | None = None,
         window_sec: float = 30.0,
         query: str | None = None,
         refresh_cache: bool = False,
     ) -> dict[str, Any]:
         """Extract video metadata, chapters, and a bounded transcript slice."""
         bundle = await self.fetch_video_bundle(
-            url_or_id, page=page, refresh_cache=refresh_cache
+            url_or_id, page=page, lang=lang, refresh_cache=refresh_cache
         )
         cues = [
             SubtitleCue(start=c["start"], end=c["end"], text=c["text"])
@@ -317,44 +374,109 @@ class BiliClient:
                 ]
             return item
 
-        async with self.auth.build_client(state, timeout=20.0) as client:
-            params: dict[str, Any] = {
-                "oid": aid,
-                "type": 1,
-                "mode": mode,
-                "pagination_str": json.dumps({"offset": ""}, separators=(",", ":")),
-                "plat": 1,
-                "seek_rpid": "",
-                "web_location": "1315875",
-            }
-            res = await self._wbi_get(
-                client, "https://api.bilibili.com/x/v2/reply/wbi/main", params
-            )
-            if res.get("code") != 0:
-                # Fallback to non-WBI endpoint if needed
-                fb = await client.get(
-                    "https://api.bilibili.com/x/v2/reply",
-                    params={"type": 1, "oid": aid, "sort": 0 if mode == 2 else 2, "ps": limit, "pn": 1},
+        async with await self._build_authed_client(state, timeout=20.0) as client:
+            pinned: list[dict[str, Any]] = []
+            comments: list[dict[str, Any]] = []
+            seen_rpids: set[int] = set()
+            next_offset = ""
+            max_pages = 3
+
+            for page_idx in range(max_pages):
+                params: dict[str, Any] = {
+                    "oid": aid,
+                    "type": 1,
+                    "mode": mode,
+                    "pagination_str": json.dumps({"offset": next_offset}, separators=(",", ":")),
+                    "plat": 1,
+                    "seek_rpid": "",
+                    "web_location": "1315875",
+                }
+                res = await self._wbi_get(
+                    client, "https://api.bilibili.com/x/v2/reply/wbi/main", params
                 )
-                fb.raise_for_status()
-                res = fb.json()
+                if res.get("code") != 0 and page_idx == 0:
+                    fb = await client.get(
+                        "https://api.bilibili.com/x/v2/reply",
+                        params={"type": 1, "oid": aid, "sort": 0 if mode == 2 else 2, "ps": min(limit, 20), "pn": 1},
+                    )
+                    fb.raise_for_status()
+                    res = fb.json()
 
-            if res.get("code") != 0:
-                raise RuntimeError(
-                    f"Bilibili comments API error (code={res.get('code')}): {res.get('message')}"
+                if res.get("code") != 0:
+                    if page_idx == 0:
+                        raise RuntimeError(
+                            f"Bilibili comments API error (code={res.get('code')}): {res.get('message')}"
+                        )
+                    break
+
+                data = res.get("data") or {}
+                if page_idx == 0:
+                    top_replies_raw = (data.get("top_replies") or []) or (
+                        [data["upper"]["top"]] if (data.get("upper") or {}).get("top") else []
+                    )
+                    pinned = [
+                        _format_reply(r, with_sub=include_replies)
+                        for r in top_replies_raw
+                        if r
+                    ]
+
+                raw_list = data.get("replies") or []
+                if not raw_list:
+                    break
+
+                for r in raw_list:
+                    rpid = int(r.get("rpid") or 0)
+                    if rpid and rpid in seen_rpids:
+                        continue
+                    seen_rpids.add(rpid)
+                    comments.append(_format_reply(r, with_sub=include_replies))
+                    if len(comments) >= limit:
+                        break
+
+                if len(comments) >= limit:
+                    break
+
+                cursor_info = data.get("cursor") or {}
+                if cursor_info.get("is_end"):
+                    break
+                next_offset = str(
+                    (cursor_info.get("pagination_reply") or {}).get("next_offset") or ""
                 )
+                if not next_offset:
+                    break
 
-            data = res.get("data") or {}
-            top_replies_raw = (data.get("top_replies") or []) or (
-                [data["upper"]["top"]] if (data.get("upper") or {}).get("top") else []
-            )
-            pinned = [_format_reply(r, with_sub=include_replies) for r in top_replies_raw if r]
+            # Bilibili's hot endpoint (mode=3) omits inline sub-replies; hydrate top ones on demand.
+            if include_replies and replies_per_comment > 0:
+                targets = [
+                    c
+                    for c in (pinned + comments)
+                    if c.get("reply_count", 0) > 0 and not c.get("top_replies")
+                ][:8]
 
-            raw_list = data.get("replies") or []
-            comments = [
-                _format_reply(r, with_sub=include_replies)
-                for r in raw_list[:limit]
-            ]
+                async def _hydrate_sub(item: dict[str, Any]) -> None:
+                    try:
+                        sub_resp = await client.get(
+                            "https://api.bilibili.com/x/v2/reply/reply",
+                            params={
+                                "type": 1,
+                                "oid": aid,
+                                "root": item["rpid"],
+                                "ps": replies_per_comment,
+                                "pn": 1,
+                            },
+                        )
+                        sub_json = sub_resp.json()
+                        if sub_json.get("code") == 0:
+                            subs = (sub_json.get("data") or {}).get("replies") or []
+                            item["top_replies"] = [
+                                _format_reply(s, with_sub=False)
+                                for s in subs[:replies_per_comment]
+                            ]
+                    except Exception:
+                        pass
+
+                if targets:
+                    await asyncio.gather(*(_hydrate_sub(t) for t in targets))
 
             return {
                 "bvid": bundle["bvid"],
@@ -362,6 +484,7 @@ class BiliClient:
                 "sort": "latest" if mode == 2 else "hot",
                 "logged_in": state.is_logged_in,
                 "total_reply_count": bundle["stats"]["reply"],
+                "returned_count": len(comments),
                 "pinned": pinned,
                 "comments": comments,
                 "note": (
@@ -639,6 +762,8 @@ class BiliClient:
             wbi_err = str(exc)
 
         cache_files = list(self.cache_dir.glob("*.json"))
+        media_files = [p for p in self.media_dir.rglob("*") if p.is_file()]
+        media_bytes = sum(p.stat().st_size for p in media_files)
         return {
             "data_dir": str(self.data_dir),
             "auth": status,
@@ -647,4 +772,6 @@ class BiliClient:
             "ffmpeg_path": ffmpeg_path or "",
             "ffmpeg_ok": bool(ffmpeg_path),
             "cached_videos": len(cache_files),
+            "media_files": len(media_files),
+            "media_mb": round(media_bytes / (1024 * 1024), 2),
         }

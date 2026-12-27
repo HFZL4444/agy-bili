@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from agy_bili.auth import AuthManager, LoginState, compute_correspond_path
+from agy_bili.client import BiliClient, _select_best_subtitle
 from agy_bili.mcp_server import mcp
 from agy_bili.transcript import SubtitleCue, slice_transcript
 from agy_bili.url_utils import format_timestamp, parse_timestamp, parse_video_id_sync
@@ -111,3 +112,28 @@ async def test_mcp_tools_registered() -> None:
     # Verify JSON payload serialization helper indirectly
     sample = json.dumps({"ok": True})
     assert json.loads(sample)["ok"] is True
+
+
+def test_subtitle_language_selection_and_storage_cleanup(tmp_path: Path) -> None:
+    tracks = [
+        {"lan": "ai-en", "lan_doc": "English"},
+        {"lan": "ai-zh", "lan_doc": "中文"},
+        {"lan": "zh-CN", "lan_doc": "中文（简体）"},
+        {"lan": "ai-ja", "lan_doc": "日本語"},
+    ]
+    assert _select_best_subtitle(tracks)["lan"] == "zh-CN"
+    assert _select_best_subtitle(tracks, preferred_lang="en")["lan"] == "ai-en"
+    assert _select_best_subtitle(tracks, preferred_lang="ja")["lan"] == "ai-ja"
+
+    cli = BiliClient(data_dir=tmp_path)
+    dummy_media = cli.media_dir / "BV1test" / "frame_1s.jpg"
+    dummy_media.parent.mkdir(parents=True, exist_ok=True)
+    dummy_media.write_bytes(b"jpgdata")
+    dummy_cache = cli.cache_dir / "video_test.json"
+    dummy_cache.write_text("{}", encoding="utf-8")
+
+    res = cli.cleanup_storage(force_all=True)
+    assert res["removed_files"] == 2
+    assert not dummy_media.exists()
+    assert not dummy_cache.exists()
+

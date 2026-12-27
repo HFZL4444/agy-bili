@@ -51,6 +51,9 @@ def install(
     python_exe: Path | None = None,
     reuse_repo_venv: bool = False,
 ) -> int:
+    if sys.version_info < (3, 10):  # noqa: UP036
+        print("Error: agy-bili requires Python 3.10+.", file=sys.stderr)
+        return 1
     target_dir.parent.mkdir(parents=True, exist_ok=True)
     if target_dir.exists():
         for item in COPY_ITEMS:

@@ -60,10 +60,11 @@ async def bili_login(
 async def bili_extract(
     url: str,
     page: int | None = None,
+    lang: str | None = None,
     overview: bool = False,
     cursor: int = 0,
     max_chars: int = 4500,
-    at_time: str | None = None,
+    at_time: str | int | float | None = None,
     window_sec: float = 30.0,
     query: str | None = None,
     refresh_cache: bool = False,
@@ -72,12 +73,14 @@ async def bili_extract(
 
     Supports full URLs, b23.tv short links, mobile share text, BV/av IDs, and multi-part `?p=N`.
     Use `overview=True` for a quick skeleton of long videos, `cursor` to page through full transcripts,
-    `at_time` (e.g. "03:25" or "205") for a local time window, or `query` to search keywords.
+    `at_time` (e.g. "03:25" or 205) for a local time window, `lang` (e.g. "en" or "ja") for a specific
+    subtitle track, or `query` to search keywords.
     """
     try:
         res = await _client.extract_video(
             url,
             page=page,
+            lang=lang,
             overview=overview,
             cursor=cursor,
             max_chars=max_chars,
@@ -134,8 +137,8 @@ async def bili_danmaku(
 async def bili_media(
     url: str,
     mode: str = "frames",
-    timestamps: list[str] | None = None,
-    start_time: str | None = None,
+    timestamps: list[str | int | float] | None = None,
+    start_time: str | int | float | None = None,
     duration_sec: float = 30.0,
     page: int | None = None,
 ) -> str:

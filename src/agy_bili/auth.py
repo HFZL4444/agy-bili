@@ -105,8 +105,42 @@ class AuthManager:
         self.data_dir = data_dir if data_dir is not None else get_data_dir()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.data_dir / "login-state.json"
+        self.anon_fp_path = self.data_dir / "anon-fp.json"
         self.pending_qr_path = self.data_dir / "pending-qr.json"
         self.qr_image_path = self.data_dir / "login-qr.png"
+
+    def load_anon_cookies(self) -> dict[str, str]:
+        if not self.anon_fp_path.is_file():
+            return {}
+        try:
+            raw = json.loads(self.anon_fp_path.read_text(encoding="utf-8"))
+            if (time.time() - float(raw.get("saved_at", 0))) < 7 * 86400:
+                return dict(raw.get("cookies") or {})
+        except Exception:
+            pass
+        return {}
+
+    async def ensure_anon_cookies(self) -> dict[str, str]:
+        cached = self.load_anon_cookies()
+        if cached.get("buvid3"):
+            return cached
+        cookies: dict[str, str] = {}
+        try:
+            async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=10.0) as client:
+                spi = await client.get("https://api.bilibili.com/x/frontend/finger/spi")
+                spi_data = spi.json().get("data") or {}
+                if spi_data.get("b_3"):
+                    cookies["buvid3"] = str(spi_data["b_3"])
+                if spi_data.get("b_4"):
+                    cookies["buvid4"] = str(spi_data["b_4"])
+        except Exception:
+            pass
+        if cookies:
+            self.anon_fp_path.write_text(
+                json.dumps({"saved_at": time.time(), "cookies": cookies}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        return cookies
 
     def load_state(self) -> LoginState:
         if not self.state_path.is_file():
@@ -141,11 +175,22 @@ class AuthManager:
             "message": "Local Bilibili login credentials removed. Subsequent requests will run anonymously.",
         }
 
-    def build_client(self, state: LoginState | None = None, *, timeout: float = 20.0) -> httpx.AsyncClient:
+    def build_client(
+        self,
+        state: LoginState | None = None,
+        *,
+        timeout: float = 20.0,
+        extra_cookies: dict[str, str] | None = None,
+    ) -> httpx.AsyncClient:
         st = state if state is not None else self.load_state()
-        headers = dict(DEFAULT_HEADERS)
+        merged: dict[str, str] = {}
+        if extra_cookies:
+            merged.update(extra_cookies)
         if st.cookies:
-            headers["Cookie"] = st.cookie_header()
+            merged.update(st.cookies)
+        headers = dict(DEFAULT_HEADERS)
+        if merged:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in merged.items() if v)
         return httpx.AsyncClient(
             headers=headers,
             follow_redirects=True,

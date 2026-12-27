@@ -21,6 +21,17 @@ Sending a `b23.tv` or `bilibili.com` link to an AI coding agent normally hits tw
 
 Requires **Python 3.10+** (and optional **FFmpeg** on `PATH` for `bili_media` frames/audio/clips).
 
+**Windows (PowerShell one-liner):**
+```powershell
+irm https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.ps1 | iex
+```
+
+**macOS / Linux (one-liner):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.sh | sh
+```
+
+**Or clone manually:**
 ```bash
 git clone https://github.com/HFZL4444/agy-bili.git
 cd agy-bili

@@ -21,6 +21,17 @@
 
 环境要求：**Python 3.10+**（如需使用抽帧/音频/片段提取，需本机 `PATH` 中有 `ffmpeg`）。
 
+**Windows（PowerShell 一行安装）：**
+```powershell
+irm https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.ps1 | iex
+```
+
+**macOS / Linux（一行安装）：**
+```bash
+curl -fsSL https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.sh | sh
+```
+
+**或者手动克隆安装：**
 ```bash
 git clone https://github.com/HFZL4444/agy-bili.git
 cd agy-bili

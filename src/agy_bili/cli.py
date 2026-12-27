@@ -109,16 +109,25 @@ def logout_cmd() -> None:
 def extract_cmd(
     url: Annotated[str, typer.Argument(help="Bilibili video URL, b23.tv link, or BV ID.")],
     page: Annotated[int | None, typer.Option("--page", "-p", help="Part number (1-based).")] = None,
+    lang: Annotated[str | None, typer.Option("--lang", "-l", help="Preferred subtitle language (e.g. zh, en, ja).")] = None,
     overview: Annotated[bool, typer.Option("--overview", help="Sample an overview of long subtitles.")] = False,
     cursor: Annotated[int, typer.Option("--cursor", help="Starting cue cursor for paging.")] = 0,
     at_time: Annotated[str | None, typer.Option("--at", help="Center timestamp (seconds or MM:SS).")] = None,
     query: Annotated[str | None, typer.Option("--query", "-q", help="Search keyword in transcript.")] = None,
+    refresh: Annotated[bool, typer.Option("--refresh", help="Bypass local video cache.")] = False,
 ) -> None:
     """Extract metadata, chapters, and bounded subtitle transcript."""
     client = BiliClient()
     res = asyncio.run(
         client.extract_video(
-            url, page=page, overview=overview, cursor=cursor, at_time=at_time, query=query
+            url,
+            page=page,
+            lang=lang,
+            overview=overview,
+            cursor=cursor,
+            at_time=at_time,
+            query=query,
+            refresh_cache=refresh,
         )
     )
     typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
@@ -165,6 +174,16 @@ def doctor_cmd() -> None:
     """Run health checks on login state, WBI keys, FFmpeg, and cache."""
     client = BiliClient()
     res = asyncio.run(client.doctor())
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("clean")
+def clean_cmd(
+    all_files: Annotated[bool, typer.Option("--all", help="Delete all cached metadata and extracted media files (keeps login-state.json).")] = False,
+) -> None:
+    """Clean expired (or all) local metadata cache and extracted FFmpeg media files."""
+    client = BiliClient()
+    res = client.cleanup_storage(force_all=all_files)
     typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
 
 
