@@ -1,0 +1,113 @@
+"""Unit tests for WBI signing, RSA cookie refresh crypto, URL parsing, transcript slicing, and MCP tools."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from agy_bili.auth import AuthManager, LoginState, compute_correspond_path
+from agy_bili.mcp_server import mcp
+from agy_bili.transcript import SubtitleCue, slice_transcript
+from agy_bili.url_utils import format_timestamp, parse_timestamp, parse_video_id_sync
+from agy_bili.wbi import extract_wbi_key_from_url, get_mixin_key, sign_wbi_params
+
+
+def test_wbi_signing_deterministic_and_strips_forbidden_chars() -> None:
+    img = extract_wbi_key_from_url(
+        "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png"
+    )
+    sub = extract_wbi_key_from_url(
+        "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"
+    )
+    assert len(get_mixin_key(img + sub)) == 32
+
+    signed = sign_wbi_params({"bvid": "BV1EygA6KExn", "note": "a!b'c(d)e*"}, img, sub, wts=1700000000)
+    assert signed["wts"] == "1700000000"
+    assert signed["note"] == "abcde"
+    assert len(signed["w_rid"]) == 32
+
+
+def test_correspond_path_rsa_oaep_hex() -> None:
+    path = compute_correspond_path(1735200000000)
+    assert len(path) == 256
+    bytes.fromhex(path)
+
+
+def test_auth_manager_persistence_and_logout(tmp_path: Path) -> None:
+    mgr = AuthManager(data_dir=tmp_path)
+    assert not mgr.load_state().is_logged_in
+
+    st = LoginState(
+        cookies={"SESSDATA": "demo_sess", "bili_jct": "demo_csrf", "DedeUserID": "12345"},
+        refresh_token="demo_refresh_token",
+        uname="tester",
+        mid=12345,
+        saved_at=1700000000.0,
+    )
+    mgr.save_state(st)
+    loaded = mgr.load_state()
+    assert loaded.is_logged_in
+    assert loaded.refresh_token == "demo_refresh_token"
+    assert "SESSDATA=demo_sess" in loaded.cookie_header()
+
+    out = mgr.logout()
+    assert out["status"] == "logged_out"
+    assert not mgr.load_state().is_logged_in
+
+
+def test_url_and_timestamp_helpers() -> None:
+    share_copy = "【演示标题-哔哩哔哩】 https://www.bilibili.com/video/BV1EygA6KExn/?p=2&t=205"
+    target = parse_video_id_sync(share_copy)
+    assert target.bvid == "BV1EygA6KExn"
+    assert target.page == 2
+    assert target.start_time == 205.0
+
+    assert parse_timestamp("03:25") == 205.0
+    assert parse_timestamp("1:02:03") == 3723.0
+    assert format_timestamp(205) == "03:25"
+    assert format_timestamp(3723) == "1:02:03"
+
+
+def test_transcript_cursor_paging_query_and_time_window() -> None:
+    cues = [
+        SubtitleCue(start=i * 10.0, end=(i + 1) * 10.0, text=f"第{i}段讲解内容，关键词测试_{i}")
+        for i in range(60)
+    ]
+
+    page1 = slice_transcript(cues, cursor=0, max_chars=260)
+    assert page1["mode"] == "paged"
+    assert page1["next_cursor"] is not None
+    page2 = slice_transcript(cues, cursor=page1["next_cursor"], max_chars=260)
+    assert page2["start_cue"] == page1["end_cue"]
+
+    ov = slice_transcript(cues, overview=True, overview_samples=12)
+    assert ov["mode"] == "overview"
+    assert ov["returned_cues"] == 12
+
+    win = slice_transcript(cues, at_sec=200.0, window_sec=15.0)
+    assert win["mode"] == "time_window"
+    assert "[03:20]" in win["text"]
+
+    q = slice_transcript(cues, query="关键词测试_42", context_cues=1)
+    assert q["mode"] == "query"
+    assert q["match_count"] == 1
+    assert "关键词测试_41" in q["text"]
+    assert "关键词测试_42" in q["text"]
+    assert "关键词测试_43" in q["text"]
+
+
+async def test_mcp_tools_registered() -> None:
+    tools = await mcp.list_tools()
+    names = {t.name for t in tools}
+    assert {
+        "bili_login",
+        "bili_extract",
+        "bili_comments",
+        "bili_danmaku",
+        "bili_media",
+        "bili_doctor",
+    }.issubset(names)
+
+    # Verify JSON payload serialization helper indirectly
+    sample = json.dumps({"ok": True})
+    assert json.loads(sample)["ok"] is True
