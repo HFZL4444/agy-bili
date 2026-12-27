@@ -79,8 +79,21 @@ def test_sidecar_healthz_boot_and_csrf_guard(tmp_path: Path) -> None:
 
 
 def test_sidebar_html_matches_backend_field_contracts() -> None:
-    html = (Path(__file__).resolve().parent.parent / "sidecars" / "bili_pane" / "index.html").read_text(
-        encoding="utf-8"
-    )
-    for key in ("d.ffmpeg_ok", "d.wbi_keys_ok", "d.proxy_mode", "d.cached_videos", "v.uploader", "v.duration_text", "v.subtitle_source"):
+    repo_root = Path(__file__).resolve().parent.parent
+    sidecar_html_path = repo_root / "sidecars" / "bili_pane" / "index.html"
+    packaged_html_path = repo_root / "src" / "agy_bili" / "sidecar_assets" / "index.html"
+    html = sidecar_html_path.read_text(encoding="utf-8")
+    assert packaged_html_path.is_file(), "Packaged sidecar HTML must exist for PyPI/uvx wheel"
+    assert packaged_html_path.read_text(encoding="utf-8") == html, "Packaged sidecar HTML drifted from sidecars/bili_pane/index.html"
+    for key in (
+        "d.ffmpeg_ok",
+        "d.wbi_keys_ok",
+        "d.proxy_mode",
+        "d.cached_videos",
+        "v.uploader",
+        "v.duration_text",
+        "v.subtitle_source",
+        "/api/series",
+        "noteAllParts",
+    ):
         assert key in html, f"Expected canonical backend key {key!r} in sidecar UI"

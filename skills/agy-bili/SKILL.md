@@ -1,6 +1,6 @@
 ---
 name: agy-bili
-description: Read Bilibili videos cleanly without hitting logged-out 30s preview or comment walls. Use whenever the user shares a bilibili.com link, b23.tv short link, or BV/av video ID to summarize content, search transcripts, inspect latest comments for gotchas, or examine specific video moments via keyframes/clips/audio.
+description: Read Bilibili videos, multi-part courses/collections, dynamics/Opus, and column articles cleanly without hitting logged-out 30s preview or comment walls. Use whenever the user shares a bilibili.com, b23.tv, or t.bilibili.com link, or BV/av/cv ID to summarize content, search across multi-part transcripts, inspect latest comments for gotchas, or examine specific video moments via keyframes/clips/audio.
 ---
 
 # AGY Bili Reader Playbook (Transcript First, On-Demand Vision)
@@ -11,10 +11,16 @@ Follow this layered reading workflow to maximize accuracy while saving 90%+ mult
 - When the user wants to scan a Bilibili QR code visually, browse their Watch History / Watch Later / Favorites cards, preview danmaku-peak storyboards, or export Obsidian Markdown notes interactively, surface the clickable sidecar pill:
   - [AGY Bili](sidecar://agy-bili/bili_pane/)
 
-## 1. Transcript First (`bili_extract`)
-- Always start by calling `bili_extract(url=...)` (works with `b23.tv` short links, full URLs, mobile share text, bare `BV...` IDs, and `?p=2` multi-part selectors).
+## 1. Transcript, Dynamic/Opus & Article First (`bili_extract`)
+- Always start by calling `bili_extract(url=...)` — it auto-routes videos (`b23.tv`, full URLs, mobile share text, bare `BV`/`av`, `?p=N`), dynamics/Opus (`t.bilibili.com/...`, `bilibili.com/opus/...`), and column articles (`bilibili.com/read/cv...`).
 - For long videos (>20 min) when the user only wants a high-level summary, pass `overview=True` first; for full structured notes, follow `transcript.next_cursor` page by page until `null`.
 - For targeted questions ("what did they say around 35:00?" or "did they mention virtual cards?"), use `at_time="35:00"` or `query="虚拟卡"`.
+
+## 1b. Multi-Part Courses & Collections (`bili_series`)
+- For multi-part lectures (`?p=1..N`), UP collections (`ugc_season` / `collectiondetail` / `lists?type=season`), or series playlists (`seriesdetail`):
+  - Call `bili_series(url=..., mode="outline")` first for a low-token episode directory and total duration.
+  - Call `bili_series(url=..., mode="search", query="...")` to scan up to 25 episodes concurrently (rate-limited, cached) and pinpoint exact part + `MM:SS` timestamp hits; use `start_index` to continue longer courses.
+  - Call `bili_series(url=..., mode="export_notes")` to batch-write Obsidian Markdown notes plus a `00_课程总目录.md` `[[wikilink]]` index.
 
 ## 2. Check Login State Only If Restricted
 - If `bili_extract` reports missing AI subtitles because `logged_in=false`, or `bili_comments` lacks recent replies:

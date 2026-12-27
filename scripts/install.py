@@ -11,6 +11,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(errors="replace")
+        sys.stderr.reconfigure(errors="replace")
+    except Exception:
+        pass
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PLUGIN_DIR = Path.home() / ".gemini" / "config" / "plugins" / "agy-bili"
 COPY_ITEMS = [
@@ -66,21 +73,20 @@ def install(
         print("Error: agy-bili requires Python 3.10+.", file=sys.stderr)
         return 1
     target_dir.parent.mkdir(parents=True, exist_ok=True)
-    if target_dir.exists():
-        for item in COPY_ITEMS:
-            dst = target_dir / item
-            if dst.is_dir():
-                shutil.rmtree(dst)
-            elif dst.is_file():
-                dst.unlink()
-    else:
-        target_dir.mkdir(parents=True, exist_ok=True)
+    target_dir.mkdir(parents=True, exist_ok=True)
 
+    # Copy in-place with dirs_exist_ok=True so running Windows Sidecar processes holding
+    # a directory handle on sidecars/bili_pane do not trigger WinError 32 and leave a partial install.
     for item in COPY_ITEMS:
         src = REPO_ROOT / item
         dst = target_dir / item
         if src.is_dir():
-            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            shutil.copytree(
+                src,
+                dst,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                dirs_exist_ok=True,
+            )
         elif src.is_file():
             shutil.copy2(src, dst)
 
@@ -107,12 +113,26 @@ def install(
 
     agy_bin = shutil.which("agy")
     if agy_bin:
-        val = subprocess.run([agy_bin, "plugin", "validate", str(target_dir)], capture_output=True, text=True)
-        print(val.stdout.strip())
+        val = subprocess.run(
+            [agy_bin, "plugin", "validate", str(target_dir)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if val.stdout:
+            print(val.stdout.strip())
         if val.returncode != 0:
-            print(val.stderr.strip(), file=sys.stderr)
+            if val.stderr:
+                print(val.stderr.strip(), file=sys.stderr)
             return val.returncode
-        en = subprocess.run([agy_bin, "plugin", "enable", "agy-bili"], capture_output=True, text=True)
+        en = subprocess.run(
+            [agy_bin, "plugin", "enable", "agy-bili"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         if en.returncode == 0:
             print("Enabled plugin 'agy-bili' via agy CLI.")
     return 0

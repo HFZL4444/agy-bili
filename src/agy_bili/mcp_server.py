@@ -69,12 +69,10 @@ async def bili_extract(
     query: str | None = None,
     refresh_cache: bool = False,
 ) -> str:
-    """Read Bilibili video metadata, chapters, and bounded subtitle transcript (transcript-first).
+    """Read Bilibili video transcript/chapters, dynamic/Opus post, or column article (`cv`).
 
-    Supports full URLs, b23.tv short links, mobile share text, BV/av IDs, and multi-part `?p=N`.
-    Use `overview=True` for a quick skeleton of long videos, `cursor` to page through full transcripts,
-    `at_time` (e.g. "03:25" or 205) for a local time window, `lang` (e.g. "en" or "ja") for a specific
-    subtitle track, or `query` to search keywords.
+    Accepts full URLs, b23.tv short links, mobile share copy, BV/av IDs, `?p=N`, `t.bilibili.com`, `bilibili.com/opus/...`, and `bilibili.com/read/cv...`.
+    For long videos use `overview=True`, `cursor` paging, `at_time`, `lang`, or `query`.
     """
     try:
         res = await _client.extract_video(
@@ -95,6 +93,43 @@ async def bili_extract(
 
 
 @mcp.tool()
+async def bili_series(
+    url: str,
+    mode: str = "outline",
+    query: str | None = None,
+    start_index: int = 1,
+    max_items: int = 25,
+    output_dir: str | None = None,
+    include_comments: bool = False,
+) -> str:
+    """Inspect a multi-part video (`?p=1..N`) or collection/series, search transcripts across parts, or batch-export Obsidian notes.
+
+    Args:
+        url: Multi-part video URL/BV, collection (`season`) URL, or series URL.
+        mode: "outline" (directory & durations), "search" (rate-limited cross-P subtitle search with `query`),
+            or "export_notes" (batch-write Obsidian Markdown + `00_课程总目录.md` wikilink index).
+        query: Keyword(s) to search across parts when mode="search".
+        start_index: 1-based episode index to start scanning/exporting (for >25-part courses).
+        max_items: Max episodes per call (1-30, default 25).
+        output_dir: Optional local folder for mode="export_notes" (defaults to ~/.agy-bili/notes/<id>_series).
+        include_comments: Whether to include hot/latest comments in each exported note (default False).
+    """
+    try:
+        res = await _client.extract_series(
+            url,
+            mode=mode,
+            query=query,
+            start_index=start_index,
+            max_items=max_items,
+            output_dir=output_dir,
+            include_comments=include_comments,
+        )
+        return _to_json(res)
+    except Exception as exc:
+        return _to_json({"error": str(exc)})
+
+
+@mcp.tool()
 async def bili_comments(
     url: str,
     sort: str = "hot",
@@ -102,10 +137,7 @@ async def bili_comments(
     include_replies: bool = True,
     replies_per_comment: int = 3,
 ) -> str:
-    """Fetch pinned, hot, or latest Bilibili comments and nested replies.
-
-    Set `sort="latest"` to check recent user feedback (e.g. whether a tutorial or link still works).
-    """
+    """Fetch pinned, hot, or latest comments and nested replies for a video, dynamic/Opus, or column article."""
     try:
         res = await _client.fetch_comments(
             url,

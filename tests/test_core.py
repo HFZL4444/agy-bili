@@ -110,13 +110,14 @@ async def test_mcp_tools_registered() -> None:
     assert {
         "bili_login",
         "bili_extract",
+        "bili_series",
         "bili_comments",
         "bili_danmaku",
         "bili_media",
         "bili_search",
         "bili_list",
         "bili_doctor",
-    }.issubset(names)
+    } == names
 
     # Verify JSON payload serialization helper indirectly
     sample = json.dumps({"ok": True})

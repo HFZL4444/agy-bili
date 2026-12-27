@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agy-bili"
-version = "0.4.3"
-description = "Transcript-first Bilibili reader plugin & MCP server for Google Antigravity, Claude Code, and Codex with persistent QR login auto-refresh, cursor-paged subtitles, latest comments radar, and on-demand FFmpeg frame/audio extraction."
+version = "0.5.0"
+description = "100% read-only, transcript-first Bilibili plugin & MCP server for Antigravity, Claude Code, and Codex: multi-part/collection search, dynamic/Opus & article reader, Sidebar UI, danmaku-peak storyboards, and Obsidian export."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -48,6 +48,9 @@ agy-bili-mcp = "agy_bili.mcp_server:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+agy_bili = ["sidecar_assets/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

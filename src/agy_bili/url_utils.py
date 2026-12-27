@@ -1,10 +1,11 @@
-"""Bilibili URL, b23.tv short-link, BV/av ID, and timestamp parsing helpers."""
+"""Bilibili URL, b23.tv short-link, BV/av, Opus/dynamic, article, series, and timestamp helpers."""
 
 from __future__ import annotations
 
 import html
 import re
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -16,6 +17,19 @@ _BV_RE = re.compile(r"(BV[0-9A-Za-z]{10})")
 _AV_RE = re.compile(r"(?i)\bav(\d+)\b")
 _SPACE_MID_RE = re.compile(r"space\.bilibili\.com/(\d+)")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+_OPUS_URL_RE = re.compile(
+    r"(?:(?:www|m)\.bilibili\.com/opus/|t\.bilibili\.com/|m\.bilibili\.com/dynamic/)(\d+)"
+)
+_OPUS_PREFIX_RE = re.compile(r"^(?:opus|dyn|dynamic)[:/](\d+)$", re.IGNORECASE)
+_ARTICLE_URL_RE = re.compile(
+    r"bilibili\.com/read/(?:cv|mobile/)(\d+)", re.IGNORECASE
+)
+_ARTICLE_ID_RE = re.compile(r"(?i)\bcv(\d+)\b")
+_SPACE_LISTS_RE = re.compile(r"space\.bilibili\.com/(\d+)/lists/(\d+)")
+_SPACE_CHANNEL_RE = re.compile(
+    r"space\.bilibili\.com/(\d+)/channel/(collectiondetail|seriesdetail)"
+)
 
 
 def strip_html_tags(text: str) -> str:
@@ -60,6 +74,34 @@ class VideoTarget:
     resolved_url: str = ""
 
 
+@dataclass(slots=True)
+class PostTarget:
+    kind: Literal["opus", "article"]
+    post_id: str
+    resolved_url: str = ""
+
+
+@dataclass(slots=True)
+class SeriesTarget:
+    kind: Literal["multipart", "season", "series"]
+    bvid: str | None = None
+    aid: int | None = None
+    mid: int | None = None
+    season_id: int | None = None
+    series_id: int | None = None
+    page: int = 1
+    resolved_url: str = ""
+
+
+@dataclass(slots=True)
+class ResolvedTarget:
+    kind: Literal["video", "opus", "article", "season", "series"]
+    video: VideoTarget | None = None
+    post: PostTarget | None = None
+    series: SeriesTarget | None = None
+    resolved_url: str = ""
+
+
 def extract_url_from_text(raw: str) -> str:
     """Extract a Bilibili URL from raw text (e.g. mobile share copy) or return stripped input."""
     text = raw.strip()
@@ -94,6 +136,101 @@ def format_timestamp(seconds: float) -> str:
     if hrs > 0:
         return f"{hrs}:{mins:02d}:{secs:02d}"
     return f"{mins:02d}:{secs:02d}"
+
+
+def parse_post_target_sync(url_or_id: str) -> PostTarget | None:
+    """Parse a Bilibili dynamic/Opus or column article (`cv...`) target without network calls."""
+    extracted = extract_url_from_text(url_or_id)
+
+    m_opus = _OPUS_URL_RE.search(extracted)
+    if m_opus:
+        return PostTarget(kind="opus", post_id=m_opus.group(1), resolved_url=extracted)
+
+    m_prefix = _OPUS_PREFIX_RE.match(extracted)
+    if m_prefix:
+        pid = m_prefix.group(1)
+        return PostTarget(
+            kind="opus",
+            post_id=pid,
+            resolved_url=f"https://www.bilibili.com/opus/{pid}",
+        )
+
+    m_art = _ARTICLE_URL_RE.search(extracted)
+    if m_art:
+        return PostTarget(kind="article", post_id=m_art.group(1), resolved_url=extracted)
+
+    if not extracted.startswith(("http://", "https://")):
+        m_cv = _ARTICLE_ID_RE.search(extracted)
+        if m_cv:
+            cv_id = m_cv.group(1)
+            return PostTarget(
+                kind="article",
+                post_id=cv_id,
+                resolved_url=f"https://www.bilibili.com/read/cv{cv_id}",
+            )
+
+    return None
+
+
+def parse_series_target_sync(url_or_id: str) -> SeriesTarget | None:
+    """Parse a Bilibili collection (`season_id`), series (`series_id`), or video target."""
+    extracted = extract_url_from_text(url_or_id)
+
+    if extracted.startswith(("http://", "https://")):
+        parsed = urlparse(extracted)
+        qs = parse_qs(parsed.query)
+
+        m_lists = _SPACE_LISTS_RE.search(extracted)
+        if m_lists:
+            mid = int(m_lists.group(1))
+            lid = int(m_lists.group(2))
+            ltype = (qs.get("type", ["season"])[0] or "season").strip().lower()
+            if ltype == "series":
+                return SeriesTarget(
+                    kind="series",
+                    mid=mid,
+                    series_id=lid,
+                    resolved_url=extracted,
+                )
+            return SeriesTarget(
+                kind="season",
+                mid=mid,
+                season_id=lid,
+                resolved_url=extracted,
+            )
+
+        m_ch = _SPACE_CHANNEL_RE.search(extracted)
+        if m_ch:
+            mid = int(m_ch.group(1))
+            ch_kind = m_ch.group(2).lower()
+            sid_raw = (qs.get("sid", [""])[0] or "").strip()
+            if sid_raw.isdigit():
+                sid = int(sid_raw)
+                if ch_kind == "seriesdetail":
+                    return SeriesTarget(
+                        kind="series",
+                        mid=mid,
+                        series_id=sid,
+                        resolved_url=extracted,
+                    )
+                return SeriesTarget(
+                    kind="season",
+                    mid=mid,
+                    season_id=sid,
+                    resolved_url=extracted,
+                )
+
+    vt = parse_video_id_sync(extracted)
+    if vt.bvid or vt.aid:
+        return SeriesTarget(
+            kind="multipart",
+            bvid=vt.bvid,
+            aid=vt.aid,
+            page=vt.page,
+            resolved_url=vt.resolved_url,
+        )
+
+    return None
 
 
 def parse_video_id_sync(url_or_id: str, *, page_override: int | None = None) -> VideoTarget:
@@ -137,17 +274,33 @@ def parse_video_id_sync(url_or_id: str, *, page_override: int | None = None) -> 
     return VideoTarget(page=page, start_time=start_time, resolved_url=extracted)
 
 
-async def resolve_video_target(
+def _match_any_sync(url_or_id: str, *, page_override: int | None = None) -> ResolvedTarget | None:
+    post = parse_post_target_sync(url_or_id)
+    if post is not None:
+        return ResolvedTarget(kind=post.kind, post=post, resolved_url=post.resolved_url)
+
+    series = parse_series_target_sync(url_or_id)
+    if series is not None and series.kind in ("season", "series"):
+        return ResolvedTarget(kind=series.kind, series=series, resolved_url=series.resolved_url)
+
+    video = parse_video_id_sync(url_or_id, page_override=page_override)
+    if video.bvid or video.aid:
+        return ResolvedTarget(kind="video", video=video, resolved_url=video.resolved_url)
+
+    return None
+
+
+async def resolve_any_target(
     url_or_id: str,
     *,
     page_override: int | None = None,
     client: httpx.AsyncClient | None = None,
-) -> VideoTarget:
-    """Resolve `b23.tv` short links, share copy, full URLs, or bare BV/av IDs."""
+) -> ResolvedTarget:
+    """Resolve videos, dynamics/Opus, column articles, seasons/series, or `b23.tv` short links."""
     extracted = extract_url_from_text(url_or_id)
-    target = parse_video_id_sync(extracted, page_override=page_override)
-    if target.bvid or target.aid:
-        return target
+    direct = _match_any_sync(extracted, page_override=page_override)
+    if direct is not None:
+        return direct
 
     if extracted.startswith(("http://", "https://")):
         own_client = client is None
@@ -159,10 +312,27 @@ async def resolve_video_target(
             if own_client:
                 await http.aclose()
 
-        resolved = parse_video_id_sync(final_url, page_override=page_override)
-        if resolved.bvid or resolved.aid:
+        resolved = _match_any_sync(final_url, page_override=page_override)
+        if resolved is not None:
             return resolved
 
     raise ValueError(
-        f"Could not extract a Bilibili BV or av video ID from: {url_or_id!r}"
+        f"Could not extract a Bilibili video, dynamic/opus, article (cv), or collection target from: {url_or_id!r}"
+    )
+
+
+async def resolve_video_target(
+    url_or_id: str,
+    *,
+    page_override: int | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> VideoTarget:
+    """Resolve `b23.tv` short links, share copy, full URLs, or bare BV/av IDs."""
+    resolved = await resolve_any_target(
+        url_or_id, page_override=page_override, client=client
+    )
+    if resolved.kind == "video" and resolved.video is not None:
+        return resolved.video
+    raise ValueError(
+        f"Target resolved to {resolved.kind!r}, not a Bilibili video: {url_or_id!r}"
     )

@@ -136,7 +136,25 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
 .chapters { display: flex; flex-wrap: wrap; gap: 6px; }
 .chap-pill {
   font-size: 11px; padding: 3px 8px; border-radius: 6px;
-  background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text-sub);
+}
+.part-pill {
+  font-size: 11px; padding: 4px 9px; border-radius: 7px; cursor: pointer;
+  background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text-sub);
+}
+.part-pill:hover { color: #fff; border-color: var(--cyan); }
+.part-pill.active { background: var(--cyan-soft); border-color: var(--cyan); color: #e0f2fe; font-weight: 700; }
+.post-body {
+  background: rgba(2, 6, 23, 0.45); border: 1px solid var(--border); border-radius: 9px;
+  padding: 10px; font-size: 12px; color: var(--text); white-space: pre-wrap; line-height: 1.65;
+}
+.post-img-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; }
+.post-img-grid img {
+  width: 100%; height: 92px; object-fit: cover; border-radius: 7px;
+  border: 1px solid var(--border-strong); background: #020617;
+}
+.check-row {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-sub); cursor: pointer;
 }
 .storyboard-img {
   width: 100%; border-radius: 9px; border: 1px solid var(--border-strong); display: block;
@@ -197,7 +215,7 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
     <div class="brand">
       <span class="dot"></span>
       <span>AGY Bili</span>
-      <span class="ver mono" id="verTag">v0.4.0</span>
+      <span class="ver mono" id="verTag">v0.5.0</span>
     </div>
     <button class="status-pill" id="statusPill" onclick="switchTab('auth')">检测中...</button>
   </div>
@@ -234,13 +252,13 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
     <section class="panel" id="panel-inspect">
       <div class="card">
         <div class="row">
-          <input class="input" id="inspectInput" placeholder="粘贴b23.tv、BV号或手机分享口令..." onkeydown="if(event.key==='Enter')runInspect()">
+          <input class="input" id="inspectInput" placeholder="粘贴视频BV、b23.tv、动态opus、专栏cv或合集链接..." onkeydown="if(event.key==='Enter')runInspect()">
           <button class="btn primary" id="inspectBtn" onclick="runInspect()">解析</button>
         </div>
       </div>
       <div id="inspectContainer">
         <div class="card">
-          <div class="muted">粘贴任意B站链接，或在「我的片单」里点击任意视频的「速览」，即可查看官方AI摘要、弹幕高能6宫格故事板与最新评论区避坑雷达。</div>
+          <div class="muted">粘贴任意B站视频、多P网课、合集、动态（opus/t.bilibili.com）或专栏（cv）链接，或在「我的片单」点击「速览」，即可查看AI摘要、跨P搜字幕、弹幕高能6宫格与评论区避坑雷达。</div>
         </div>
       </div>
     </section>
@@ -273,9 +291,13 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
       <div class="card">
         <div class="card-title"><span>一键导出Obsidian/Notion Markdown笔记</span></div>
         <div class="row">
-          <input class="input" id="noteInput" placeholder="输入B站视频链接或BV号..." onkeydown="if(event.key==='Enter')runExportNote()">
+          <input class="input" id="noteInput" placeholder="输入视频BV、动态、专栏或合集链接..." onkeydown="if(event.key==='Enter')runExportNote()">
           <button class="btn primary" id="noteBtn" onclick="runExportNote()">生成笔记</button>
         </div>
+        <label class="check-row">
+          <input type="checkbox" id="noteAllParts">
+          <span>批量导出整套多P/合集目录（自动生成00_课程总目录.md与Obsidian双链，最多前25集）</span>
+        </label>
         <div id="noteActions" class="row" style="display:none;flex-wrap:wrap;">
           <button class="btn green sm" onclick="copyNote()">复制Markdown</button>
           <button class="btn cyan sm" onclick="downloadNote()">下载.md文件</button>
@@ -464,16 +486,22 @@ async function runSearch() {
   }
 }
 
-async function runInspect() {
+function copyUrlPrompt(url, title) {
+  const prompt = `用agy-bili帮我读取并总结这个B站内容（${title || url}），顺便看看评论区有没有补充或避坑提醒：${url}`;
+  navigator.clipboard.writeText(prompt).then(() => toast('已复制AI总结指令，粘贴到对话即可！')).catch(() => toast('复制失败，请手动复制'));
+}
+
+async function runInspect(pageNum = null) {
   const url = document.getElementById('inspectInput').value.trim();
   if (!url) return;
   document.getElementById('noteInput').value = url;
   const box = document.getElementById('inspectContainer');
   const btn = document.getElementById('inspectBtn');
   btn.disabled = true;
-  box.innerHTML = '<div class="card"><div class="muted">正在拉取官方AI摘要、字幕概览与热评/最新评论...</div></div>';
+  box.innerHTML = '<div class="card"><div class="muted">正在智能识别目标并拉取内容与评论雷达...</div></div>';
   try {
-    currentInspectData = await api('/api/inspect', { method: 'POST', body: { url } });
+    const body = pageNum ? { url, page: pageNum } : { url };
+    currentInspectData = await api('/api/inspect', { method: 'POST', body });
     renderInspect();
   } catch (err) {
     box.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
@@ -482,9 +510,86 @@ async function runInspect() {
   }
 }
 
+async function runSeriesSearch() {
+  const url = document.getElementById('inspectInput').value.trim();
+  const qEl = document.getElementById('seriesQueryInput');
+  const q = qEl ? qEl.value.trim() : '';
+  const area = document.getElementById('seriesSearchArea');
+  if (!url || !q || !area) return;
+  area.innerHTML = '<div class="muted">正在限流并发检索多P/合集字幕，请稍候...</div>';
+  try {
+    const res = await api('/api/series', { method: 'POST', body: { url, mode: 'search', query: q, max_items: 25 } });
+    if (!res.results || !res.results.length) {
+      area.innerHTML = `<div class="muted">扫描了第${esc(res.scanned_range)}集（共${res.total_items}集），未在可用字幕中匹配到「${esc(q)}」。</div>`;
+      return;
+    }
+    area.innerHTML = `
+      <div class="muted">扫描第${esc(res.scanned_range)}集，命中${res.matched_items}集：</div>
+      <div class="peak-list">${res.results.map((r) => `
+        <div class="peak-item">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <strong>第${r.index}集 · ${esc(r.title)}（${r.match_count}处）</strong>
+            <button class="btn cyan sm" onclick="document.getElementById('inspectInput').value='${esc(r.url)}'; runInspect(${r.page});">定位此P</button>
+          </div>
+          ${(r.hits || []).map((h) => `<div class="muted" style="margin-top:3px;"><span class="mono" style="color:var(--cyan);">[${esc(h.time)}]</span> ${esc(h.snippet)}</div>`).join('')}
+        </div>`).join('')}</div>`;
+  } catch (err) {
+    area.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+  }
+}
+
 function renderInspect() {
   const d = currentInspectData;
   if (!d) return;
+  const box = document.getElementById('inspectContainer');
+
+  if (d.content_type === 'opus' || d.content_type === 'article') {
+    const p = d.post || {};
+    const imgs = Array.isArray(p.images) ? p.images : [];
+    const label = d.content_type === 'article' ? 'B站专栏' : 'B站动态/Opus';
+    box.innerHTML = `
+      <div class="card">
+        <div style="font-size:14px;font-weight:700;">${esc(p.title || label + ' · ' + (p.post_id || ''))}</div>
+        <div class="muted" style="color:var(--text-sub);">${esc(label)} · ${esc(p.author || '')} · ${esc(p.pubdate || '')} · 配图${p.total_images || imgs.length}张</div>
+        <div class="row" style="flex-wrap:wrap;">
+          <button class="btn primary sm" onclick="copyUrlPrompt('${esc(p.url || '')}', ${JSON.stringify(p.title || p.post_id || '').replace(/"/g, '&quot;')})">复制AI总结指令</button>
+          <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=false; switchTab('note'); runExportNote();">导出Markdown笔记</button>
+        </div>
+        <div class="post-body">${esc(p.content || '（无文字正文）')}</div>
+        ${imgs.length ? `<div class="post-img-grid">${imgs.slice(0, 9).map(u => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${thumbUrl(u)}" loading="lazy" alt=""></a>`).join('')}</div>` : ''}
+        ${p.attached_video ? `<div class="summary-box">关联视频：<strong>${esc(p.attached_video.title)}</strong> <button class="btn cyan sm" style="margin-left:6px;" onclick="inspectVideo('${esc(p.attached_video.bvid)}')">速览该视频</button></div>` : ''}
+      </div>
+      <div class="card">
+        <div class="card-title"><span>评论区勘误雷达</span></div>
+        <div id="commentsArea"></div>
+      </div>`;
+    currentCommentTab = 'latest';
+    renderComments();
+    return;
+  }
+
+  if (d.content_type === 'series' && d.series) {
+    const s = d.series;
+    const items = s.items || [];
+    box.innerHTML = `
+      <div class="card">
+        <div style="font-size:14px;font-weight:700;">${esc(s.title || s.series_id)}</div>
+        <div class="muted" style="color:var(--text-sub);">合集/播单 · 共${s.total_items || items.length}集 · 总时长${esc(s.total_duration || '')}</div>
+        <div class="row" style="flex-wrap:wrap;">
+          <input class="input" id="seriesQueryInput" placeholder="输入关键词跨集搜字幕（并发限流）..." onkeydown="if(event.key==='Enter')runSeriesSearch()">
+          <button class="btn primary sm" onclick="runSeriesSearch()">跨集搜字幕</button>
+          <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=true; switchTab('note'); runExportNote();">整套导Obsidian</button>
+        </div>
+        <div id="seriesSearchArea"></div>
+        <div class="peak-list">${items.slice(0, 30).map(it => `
+          <div class="comment-item" style="flex-direction:row;justify-content:space-between;align-items:center;">
+            <span><strong class="mono">${String(it.index).padStart(2,'0')}</strong> ${esc(it.title)} <span class="muted mono">(${esc(it.duration)})</span></span>
+            <button class="btn cyan sm" onclick="inspectVideo('${esc(it.bvid)}')">速览</button>
+          </div>`).join('')}</div>
+      </div>`;
+    return;
+  }
+
   const v = d.video || {};
   const bvid = v.bvid || '';
   const uploader = v.uploader || v.author || '';
@@ -496,18 +601,34 @@ function renderInspect() {
     : '';
   const summaryText = [aiSum.summary || '', outlineLines].filter(Boolean).join('\n');
   const chapters = v.chapters || [];
-  const box = document.getElementById('inspectContainer');
+  const pages = Array.isArray(v.pages) ? v.pages : [];
+  const hasSeries = (v.total_parts && v.total_parts > 1) || Boolean(v.ugc_season);
+  const seasonLabel = v.ugc_season ? `所属合集「${v.ugc_season.title}」（共${v.ugc_season.total_items}集）` : `多P视频（共${v.total_parts}P）`;
+
   box.innerHTML = `
     <div class="card">
       <div style="font-size:14px;font-weight:700;">${esc(v.title || bvid)}</div>
-      <div class="muted" style="color:var(--text-sub);">${esc(uploader)} · ${esc(bvid)} · 时长 ${esc(durText)} · 字幕 ${subSrc ? esc(subSrc) : '无字幕'}</div>
+      <div class="muted" style="color:var(--text-sub);">${esc(uploader)} · ${esc(bvid)} · P${v.part || 1}/${v.total_parts || 1} · 时长${esc(durText)} · 字幕${subSrc ? esc(subSrc) : '无字幕'}</div>
       <div class="row" style="flex-wrap:wrap;">
         <button class="btn primary sm" onclick="copyPrompt('${esc(bvid)}', ${JSON.stringify(v.title || bvid).replace(/"/g, '&quot;')})">复制AI总结指令</button>
-        <button class="btn green sm" onclick="switchTab('note'); runExportNote();">一键导Obsidian笔记</button>
+        <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=false; switchTab('note'); runExportNote();">一键导Obsidian笔记</button>
       </div>
       ${summaryText ? `<div class="summary-box"><strong>B站官方AI摘要</strong>\n${esc(summaryText)}</div>` : ''}
       ${chapters.length ? `<div class="chapters">${chapters.map(c => `<span class="chap-pill mono">${esc(c.time || c.start || '')} ${esc(c.title || '')}</span>`).join('')}</div>` : ''}
     </div>
+    ${hasSeries ? `
+    <div class="card">
+      <div class="card-title">
+        <span>${esc(seasonLabel)} · 跨P字幕检索</span>
+        <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=true; switchTab('note'); runExportNote();">整套导Obsidian</button>
+      </div>
+      ${pages.length > 1 ? `<div class="chapters">${pages.slice(0, 20).map(p => `<button class="part-pill ${p.page === v.part ? 'active' : ''}" onclick="runInspect(${p.page})">P${p.page} ${esc(p.part).slice(0, 14)}</button>`).join('')}</div>` : ''}
+      <div class="row">
+        <input class="input" id="seriesQueryInput" placeholder="输入知识点关键词，跨P定位具体哪一集哪一秒..." onkeydown="if(event.key==='Enter')runSeriesSearch()">
+        <button class="btn cyan sm" onclick="runSeriesSearch()">跨P搜字幕</button>
+      </div>
+      <div id="seriesSearchArea"></div>
+    </div>` : ''}
     <div class="card">
       <div class="card-title">
         <span>视觉故事板（HTTP Range-Seek · ≈130KB）</span>
@@ -640,17 +761,22 @@ async function doLogout() {
 async function runExportNote() {
   const url = document.getElementById('noteInput').value.trim();
   if (!url) return;
+  const allParts = Boolean(document.getElementById('noteAllParts')?.checked);
   const btn = document.getElementById('noteBtn');
   const pre = document.getElementById('notePreview');
   btn.disabled = true;
   pre.style.display = 'block';
-  pre.textContent = '正在组装YAML头、官方AI摘要、时间戳字幕与评论避坑笔记...';
+  pre.textContent = allParts
+    ? '正在并发拉取多P/合集字幕并生成Obsidian双链总目录与分集笔记...'
+    : '正在组装YAML头、官方AI摘要、时间戳字幕与评论避坑笔记...';
   try {
-    currentNote = await api('/api/note', { method: 'POST', body: { url, save_local: true } });
+    currentNote = await api('/api/note', { method: 'POST', body: { url, save_local: true, all_parts: allParts } });
     pre.textContent = currentNote.markdown || '';
     document.getElementById('noteActions').style.display = 'flex';
-    document.getElementById('noteSavedPath').textContent = currentNote.saved_path ? ('已保存：' + currentNote.saved_path) : '';
-    toast('笔记已生成并保存到本地！');
+    document.getElementById('noteSavedPath').textContent = currentNote.saved_path
+      ? (allParts ? `已批量导出${currentNote.exported_count}/${currentNote.total_items}集至：${currentNote.saved_path}` : ('已保存：' + currentNote.saved_path))
+      : '';
+    toast(allParts ? `已批量导出${currentNote.exported_count}集Obsidian笔记！` : '笔记已生成并保存到本地！');
   } catch (err) {
     pre.textContent = '导出失败：' + err.message;
   } finally {

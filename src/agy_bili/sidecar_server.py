@@ -30,9 +30,11 @@ _ALLOWED_THUMB_SUFFIXES = (".hdslb.com", ".bilibili.com", ".biliimg.com")
 
 
 def _default_index_html_path() -> Path:
-    # Support both source repo (`src/agy_bili/...`) and installed plugin layouts
+    # Support source repo, installed Antigravity plugin, and PyPI/uvx wheel layouts
+    pkg_dir = Path(__file__).resolve().parent
     candidates = [
-        Path(__file__).resolve().parent.parent.parent / "sidecars" / "bili_pane" / "index.html",
+        pkg_dir.parent.parent / "sidecars" / "bili_pane" / "index.html",
+        pkg_dir / "sidecar_assets" / "index.html",
         Path.cwd() / "index.html",
     ]
     for p in candidates:
@@ -322,7 +324,31 @@ class SidecarApp:
                         if not url:
                             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing url"})
                             return
-                        res = app.runner.run(app._inspect_video(url), timeout=45.0)
+                        page_val = body.get("page")
+                        page_num = int(page_val) if page_val is not None and str(page_val).isdigit() else None
+                        res = app.runner.run(app._inspect_target(url, page=page_num), timeout=45.0)
+                        self._send_json(HTTPStatus.OK, {"ok": True, **res})
+                        return
+
+                    if path == "/api/series":
+                        url = str(body.get("url") or "").strip()
+                        if not url:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing url"})
+                            return
+                        mode = str(body.get("mode") or "outline").strip().lower()
+                        query_text = str(body.get("query") or "").strip() or None
+                        start_idx = max(1, int(body.get("start_index") or 1))
+                        max_items = max(1, min(int(body.get("max_items") or 25), 30))
+                        res = app.runner.run(
+                            app.client.extract_series(
+                                url,
+                                mode=mode,
+                                query=query_text,
+                                start_index=start_idx,
+                                max_items=max_items,
+                            ),
+                            timeout=120.0,
+                        )
                         self._send_json(HTTPStatus.OK, {"ok": True, **res})
                         return
 
@@ -332,11 +358,13 @@ class SidecarApp:
                         if mode not in ("peaks", "storyboard"):
                             mode = "peaks"
                         count = max(2, min(int(body.get("count") or 6), 9))
+                        page_val = body.get("page")
+                        page_num = int(page_val) if page_val is not None and str(page_val).isdigit() else None
                         if not url:
                             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing url"})
                             return
                         res = app.runner.run(
-                            app.client.extract_media(url, mode=mode, count=count),
+                            app.client.extract_media(url, mode=mode, count=count, page=page_num),
                             timeout=120.0,
                         )
                         out_path = Path(str(res["path"])).resolve()
@@ -350,26 +378,54 @@ class SidecarApp:
                         if not url:
                             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing url"})
                             return
+                        all_parts = bool(body.get("all_parts", False))
+                        if all_parts:
+                            max_items = max(1, min(int(body.get("max_items") or 25), 30))
+                            series_res = app.runner.run(
+                                app.client.export_series_notes(
+                                    url,
+                                    max_items=max_items,
+                                    include_comments=False,
+                                ),
+                                timeout=120.0,
+                            )
+                            idx_file = Path(series_res["index_file"])
+                            idx_md = idx_file.read_text(encoding="utf-8") if idx_file.is_file() else ""
+                            self._send_json(
+                                HTTPStatus.OK,
+                                {
+                                    "ok": True,
+                                    "all_parts": True,
+                                    "title": series_res["title"],
+                                    "filename": "00_课程总目录.md",
+                                    "saved_path": series_res["output_dir"],
+                                    "exported_count": series_res["exported_count"],
+                                    "total_items": series_res["total_items"],
+                                    "markdown": idx_md,
+                                },
+                            )
+                            return
+
                         save_local = bool(body.get("save_local", True))
                         res = app.runner.run(
-                            app.client.export_markdown_note(url, include_comments=True),
+                            app.client.export_markdown_note_info(url, include_comments=True),
                             timeout=45.0,
                         )
                         saved_path: str | None = None
                         if save_local:
                             notes_dir = app.client.data_dir / "notes"
                             notes_dir.mkdir(parents=True, exist_ok=True)
-                            filename = f"{res['bvid']}_p{res['part']}.md"
-                            dest = notes_dir / filename
+                            dest = notes_dir / str(res["filename"])
                             dest.write_text(str(res["markdown"]), encoding="utf-8")
                             saved_path = str(dest)
                         self._send_json(
                             HTTPStatus.OK,
                             {
                                 "ok": True,
+                                "all_parts": False,
                                 "bvid": res["bvid"],
                                 "title": res["title"],
-                                "filename": f"{res['bvid']}_p{res['part']}.md",
+                                "filename": res["filename"],
                                 "saved_path": saved_path,
                                 "markdown": res["markdown"],
                             },
@@ -390,16 +446,38 @@ class SidecarApp:
             ctype = resp.headers.get("content-type", "image/jpeg").split(";", 1)[0].strip()
             return resp.content, ctype
 
-    async def _inspect_video(self, url: str) -> dict[str, Any]:
-        video = await self.client.extract_video(url, overview=True, max_chars=3000)
-        hot_task = self.client.fetch_comments(url, sort="hot", limit=8, include_replies=True, replies_per_comment=2)
-        latest_task = self.client.fetch_comments(url, sort="latest", limit=10, include_replies=False)
+    async def _inspect_target(self, url: str, *, page: int | None = None) -> dict[str, Any]:
+        extracted = await self.client.extract_video(url, page=page, overview=True, max_chars=3000)
+        ctype = str(extracted.get("content_type") or "")
+        if ctype in ("opus", "article"):
+            return {
+                "content_type": ctype,
+                "post": extracted,
+                "hot_comments": {"pinned": extracted.get("pinned_comments") or [], "comments": []},
+                "latest_comments": {
+                    "pinned": extracted.get("pinned_comments") or [],
+                    "comments": extracted.get("latest_comments") or [],
+                },
+            }
+        if extracted.get("kind") in ("season", "series"):
+            return {
+                "content_type": "series",
+                "series": extracted,
+            }
+
+        bvid = str(extracted.get("bvid") or url)
+        hot_task = self.client.fetch_comments(bvid, sort="hot", limit=8, include_replies=True, replies_per_comment=2)
+        latest_task = self.client.fetch_comments(bvid, sort="latest", limit=10, include_replies=False)
         hot_res, latest_res = await asyncio.gather(hot_task, latest_task, return_exceptions=True)
         return {
-            "video": video,
+            "content_type": "video",
+            "video": extracted,
             "hot_comments": hot_res if isinstance(hot_res, dict) else {"error": str(hot_res), "comments": []},
             "latest_comments": latest_res if isinstance(latest_res, dict) else {"error": str(latest_res), "comments": []},
         }
+
+    async def _inspect_video(self, url: str) -> dict[str, Any]:
+        return await self._inspect_target(url)
 
     def serve_forever(self) -> None:
         print(

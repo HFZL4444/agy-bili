@@ -201,15 +201,57 @@ def list_cmd(
     typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+@app.command("series")
+def series_cmd(
+    url: Annotated[str, typer.Argument(help="Multi-part video URL/BV, collection, or series URL.")],
+    query: Annotated[str | None, typer.Option("--query", "-q", help="Search keyword across all parts/episodes.")] = None,
+    start: Annotated[int, typer.Option("--start", help="1-based starting episode index.")] = 1,
+    max_items: Annotated[int, typer.Option("--max", "-m", help="Max episodes to scan (1-30).")] = 25,
+) -> None:
+    """List multi-part/collection episodes or search transcripts across parts."""
+    client = BiliClient()
+    mode = "search" if query else "outline"
+    res = asyncio.run(
+        client.extract_series(
+            url,
+            mode=mode,
+            query=query,
+            start_index=start,
+            max_items=max_items,
+        )
+    )
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
 @app.command("note")
 def note_cmd(
-    url: Annotated[str, typer.Argument(help="Bilibili video URL, b23.tv link, or BV ID.")],
-    output: Annotated[Path | None, typer.Option("--output", "-o", help="Write Markdown note to this file path.")] = None,
+    url: Annotated[str, typer.Argument(help="Bilibili video, dynamic/Opus, article, or collection URL.")],
+    output: Annotated[Path | None, typer.Option("--output", "-o", help="Write Markdown note (or folder for --all-parts) to this path.")] = None,
     page: Annotated[int | None, typer.Option("--page", "-p", help="Part number (1-based).")] = None,
+    all_parts: Annotated[bool, typer.Option("--all-parts", help="Batch-export a multi-part video or collection into an Obsidian-linked folder.")] = False,
+    start: Annotated[int, typer.Option("--start", help="1-based starting index when --all-parts is set.")] = 1,
+    max_items: Annotated[int, typer.Option("--max", "-m", help="Max episodes when --all-parts is set (1-30).")] = 25,
     comments: Annotated[bool, typer.Option("--comments/--no-comments", help="Include hot & latest comments.")] = True,
 ) -> None:
-    """Export an Obsidian/Notion-ready Markdown note with metadata, chapters, transcript, and comments."""
+    """Export an Obsidian/Notion-ready Markdown note (or full multi-part series folder)."""
     client = BiliClient()
+    if all_parts:
+        res = asyncio.run(
+            client.export_series_notes(
+                url,
+                output_dir=output,
+                start_index=start,
+                max_items=max_items,
+                include_comments=comments,
+            )
+        )
+        typer.secho(
+            f"Exported {res['exported_count']}/{res['total_items']} notes -> {res['output_dir']}",
+            fg=typer.colors.GREEN,
+        )
+        typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+
     md = asyncio.run(client.export_markdown_note(url, page=page, include_comments=comments))
     if output:
         output.parent.mkdir(parents=True, exist_ok=True)

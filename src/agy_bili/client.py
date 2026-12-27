@@ -22,13 +22,23 @@ from agy_bili.auth import (
     get_data_dir,
     get_proxy_settings,
 )
+from agy_bili.opus import fetch_opus_post
 from agy_bili.peaks import detect_danmaku_peaks, parse_danmaku_xml
+from agy_bili.series import (
+    export_series_notes as _export_series_notes,
+)
+from agy_bili.series import (
+    extract_season_from_view,
+    fetch_series_outline,
+    search_series_transcripts,
+)
 from agy_bili.transcript import SubtitleCue, slice_transcript
 from agy_bili.url_utils import (
     format_timestamp,
     parse_media_id,
     parse_mid,
     parse_timestamp,
+    resolve_any_target,
     resolve_video_target,
     strip_html_tags,
 )
@@ -339,7 +349,18 @@ class BiliClient:
 
             stat = v.get("stat") or {}
             owner = v.get("owner") or {}
+            season_raw = extract_season_from_view(v)
+            ugc_season_brief = (
+                {
+                    "season_id": season_raw["season_id"],
+                    "title": season_raw["title"],
+                    "total_items": season_raw["total_items"],
+                }
+                if season_raw
+                else None
+            )
             bundle = {
+                "content_type": "video",
                 "bvid": bvid,
                 "aid": aid,
                 "cid": cid,
@@ -361,6 +382,7 @@ class BiliClient:
                     }
                     for idx, p in enumerate(pages_raw[:30])
                 ],
+                "ugc_season": ugc_season_brief,
                 "desc": raw_desc,
                 "stats": {
                     "view": int(stat.get("view") or 0),
@@ -397,9 +419,30 @@ class BiliClient:
         query: str | None = None,
         refresh_cache: bool = False,
     ) -> dict[str, Any]:
-        """Extract video metadata, chapters, and a bounded transcript slice."""
+        """Extract video metadata/transcript, or auto-route Bilibili dynamic/Opus, column article, or collection."""
+        state, _ = await self.auth.ensure_fresh_session()
+        async with await self._build_authed_client(state, timeout=15.0) as client:
+            resolved = await resolve_any_target(url_or_id, page_override=page, client=client)
+
+        if resolved.kind in ("opus", "article") and resolved.post is not None:
+            return await fetch_opus_post(
+                self,
+                resolved.post,
+                max_chars=max_chars,
+                include_comments=True,
+                refresh_cache=refresh_cache,
+            )
+
+        if resolved.kind in ("season", "series"):
+            if query and query.strip():
+                return await search_series_transcripts(self, resolved.resolved_url or url_or_id, query)
+            return await fetch_series_outline(self, resolved.resolved_url or url_or_id)
+
         bundle = await self.fetch_video_bundle(
-            url_or_id, page=page, lang=lang, refresh_cache=refresh_cache
+            resolved.resolved_url or url_or_id,
+            page=page,
+            lang=lang,
+            refresh_cache=refresh_cache,
         )
         cues = [
             SubtitleCue(start=c["start"], end=c["end"], text=c["text"])
@@ -417,23 +460,79 @@ class BiliClient:
         )
 
         out = {k: v for k, v in bundle.items() if k != "cues"}
+        out.setdefault("content_type", "video")
         out["transcript"] = transcript_slice
         return out
 
-    async def fetch_comments(
+    async def extract_series(
         self,
         url_or_id: str,
         *,
+        mode: str = "outline",
+        query: str | None = None,
+        start_index: int = 1,
+        max_items: int = 25,
+        output_dir: str | Path | None = None,
+        include_comments: bool = False,
+    ) -> dict[str, Any]:
+        """Inspect a multi-part video or collection, search transcripts across parts, or batch-export Obsidian notes."""
+        m = mode.strip().lower()
+        if m == "search" or (query and query.strip() and m == "outline"):
+            return await search_series_transcripts(
+                self,
+                url_or_id,
+                query or "",
+                start_index=start_index,
+                max_items=max_items,
+            )
+        if m == "export_notes":
+            dest = Path(output_dir) if output_dir else None
+            return await _export_series_notes(
+                self,
+                url_or_id,
+                output_dir=dest,
+                start_index=start_index,
+                max_items=max_items,
+                include_comments=include_comments,
+            )
+        if m == "outline":
+            return await fetch_series_outline(self, url_or_id)
+        raise ValueError(
+            f"Unsupported series mode: {mode!r}. Use 'outline', 'search', or 'export_notes'."
+        )
+
+    async def export_series_notes(
+        self,
+        url_or_id: str,
+        *,
+        output_dir: Path | None = None,
+        start_index: int = 1,
+        max_items: int = 25,
+        include_comments: bool = False,
+    ) -> dict[str, Any]:
+        """Batch-export a multi-part video or collection to Obsidian-linked Markdown notes."""
+        return await _export_series_notes(
+            self,
+            url_or_id,
+            output_dir=output_dir,
+            start_index=start_index,
+            max_items=max_items,
+            include_comments=include_comments,
+        )
+
+    async def fetch_comments_by_oid(
+        self,
+        oid: int,
+        *,
+        reply_type: int = 1,
         sort: str = "hot",
         limit: int = 20,
         include_replies: bool = True,
         replies_per_comment: int = 3,
+        meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Fetch pinned, hot, or latest comments + nested replies for a Bilibili video."""
-        bundle = await self.fetch_video_bundle(url_or_id)
-        aid = int(bundle["aid"])
+        """Fetch pinned, hot, or latest comments + nested replies by `(oid, reply_type)`."""
         state, _ = await self.auth.ensure_fresh_session()
-
         mode = 2 if sort.lower() in ("latest", "time", "new") else 3
         limit = max(1, min(limit, 50))
 
@@ -465,8 +564,8 @@ class BiliClient:
 
             for page_idx in range(max_pages):
                 params: dict[str, Any] = {
-                    "oid": aid,
-                    "type": 1,
+                    "oid": oid,
+                    "type": reply_type,
                     "mode": mode,
                     "pagination_str": json.dumps({"offset": next_offset}, separators=(",", ":")),
                     "plat": 1,
@@ -479,7 +578,13 @@ class BiliClient:
                 if res.get("code") != 0 and page_idx == 0:
                     fb = await client.get(
                         "https://api.bilibili.com/x/v2/reply",
-                        params={"type": 1, "oid": aid, "sort": 0 if mode == 2 else 2, "ps": min(limit, 20), "pn": 1},
+                        params={
+                            "type": reply_type,
+                            "oid": oid,
+                            "sort": 0 if mode == 2 else 2,
+                            "ps": min(limit, 20),
+                            "pn": 1,
+                        },
                     )
                     fb.raise_for_status()
                     res = fb.json()
@@ -527,7 +632,6 @@ class BiliClient:
                 if not next_offset:
                     break
 
-            # Bilibili's hot endpoint (mode=3) omits inline sub-replies; hydrate top ones on demand.
             if include_replies and replies_per_comment > 0:
                 targets = [
                     c
@@ -540,8 +644,8 @@ class BiliClient:
                         sub_resp = await client.get(
                             "https://api.bilibili.com/x/v2/reply/reply",
                             params={
-                                "type": 1,
-                                "oid": aid,
+                                "type": reply_type,
+                                "oid": oid,
                                 "root": item["rpid"],
                                 "ps": replies_per_comment,
                                 "pn": 1,
@@ -560,12 +664,13 @@ class BiliClient:
                 if targets:
                     await asyncio.gather(*(_hydrate_sub(t) for t in targets))
 
+            extra = meta or {}
             return {
-                "bvid": bundle["bvid"],
-                "title": bundle["title"],
+                **extra,
+                "oid": oid,
+                "reply_type": reply_type,
                 "sort": "latest" if mode == 2 else "hot",
                 "logged_in": state.is_logged_in,
-                "total_reply_count": bundle["stats"]["reply"],
                 "returned_count": len(comments),
                 "pinned": pinned,
                 "comments": comments,
@@ -575,6 +680,57 @@ class BiliClient:
                     else "Anonymous mode may return fewer or older comments. Run bili_login for full latest comments."
                 ),
             }
+
+    async def fetch_comments(
+        self,
+        url_or_id: str,
+        *,
+        sort: str = "hot",
+        limit: int = 20,
+        include_replies: bool = True,
+        replies_per_comment: int = 3,
+    ) -> dict[str, Any]:
+        """Fetch pinned, hot, or latest comments + nested replies for a video, dynamic/Opus, or column article."""
+        state, _ = await self.auth.ensure_fresh_session()
+        async with await self._build_authed_client(state, timeout=15.0) as client:
+            resolved = await resolve_any_target(url_or_id, client=client)
+
+        if resolved.kind in ("opus", "article") and resolved.post is not None:
+            post = await fetch_opus_post(
+                self, resolved.post, include_comments=False
+            )
+            oid = int(post.get("comment_oid") or 0)
+            rtype = int(post.get("comment_type") or 17)
+            if not oid:
+                raise RuntimeError(f"Could not determine comment OID for {url_or_id!r}")
+            return await self.fetch_comments_by_oid(
+                oid,
+                reply_type=rtype,
+                sort=sort,
+                limit=limit,
+                include_replies=include_replies,
+                replies_per_comment=replies_per_comment,
+                meta={
+                    "post_id": post.get("post_id", ""),
+                    "title": post.get("title") or post.get("content", "")[:40],
+                    "total_reply_count": int((post.get("stats") or {}).get("comment") or 0),
+                },
+            )
+
+        bundle = await self.fetch_video_bundle(resolved.resolved_url or url_or_id)
+        return await self.fetch_comments_by_oid(
+            int(bundle["aid"]),
+            reply_type=1,
+            sort=sort,
+            limit=limit,
+            include_replies=include_replies,
+            replies_per_comment=replies_per_comment,
+            meta={
+                "bvid": bundle["bvid"],
+                "title": bundle["title"],
+                "total_reply_count": bundle["stats"]["reply"],
+            },
+        )
 
     async def _fetch_danmaku_entries(self, cid: int) -> list[tuple[float, str]]:
         """Download and parse raw danmaku XML entries for a video cid."""
@@ -1252,28 +1408,83 @@ class BiliClient:
             f"Unsupported list source: {source!r}. Use 'history', 'toview', 'fav', or 'user'."
         )
 
-    async def export_markdown_note(
+    async def export_markdown_note_info(
         self,
         url_or_id: str,
         *,
         page: int | None = None,
         include_comments: bool = True,
         comment_limit: int = 8,
-    ) -> str:
-        """Render a clean, Obsidian/Notion-ready Markdown note with metadata, chapters, transcript, and comments."""
-        bundle = await self.fetch_video_bundle(url_or_id, page=page)
+    ) -> dict[str, Any]:
+        """Render an Obsidian/Notion-ready Markdown note with structured metadata (video, opus, or article)."""
+        state, _ = await self.auth.ensure_fresh_session()
+        async with await self._build_authed_client(state, timeout=15.0) as client:
+            resolved = await resolve_any_target(url_or_id, page_override=page, client=client)
+
+        if resolved.kind in ("opus", "article") and resolved.post is not None:
+            post = await fetch_opus_post(
+                self,
+                resolved.post,
+                max_chars=20000,
+                include_comments=include_comments,
+                comment_limit=comment_limit,
+            )
+            title_raw = str(post.get("title") or post.get("post_id") or "B站动态")
+            title_esc = title_raw.replace('"', "'")
+            lines = [
+                "---",
+                f'title: "{title_esc}"',
+                f"post_id: {post['post_id']}",
+                f"content_type: {post['content_type']}",
+                f"author: {post['author']}",
+                f"pubdate: {post['pubdate']}",
+                f"url: {post['url']}",
+                "---",
+                "",
+                f"# {title_raw}",
+                "",
+                f"- **作者**：{post['author']} · **发布时间**：{post['pubdate']}",
+                f"- **链接**：{post['url']}",
+                "",
+                "## 正文内容",
+                "",
+                str(post.get("content") or "（无文字正文）"),
+                "",
+            ]
+            if post.get("images"):
+                lines += ["## 配图链接", ""]
+                for idx, img in enumerate(post["images"], start=1):
+                    lines.append(f"- 图{idx}：{img}")
+                lines.append("")
+            if include_comments and (post.get("pinned_comments") or post.get("latest_comments")):
+                lines += ["## 最新与置顶评论", ""]
+                for item in (post.get("pinned_comments") or []) + (post.get("latest_comments") or []):
+                    lines.append(
+                        f"- **{item['author']}**（{item['time']}）：{item['content'].replace(chr(10), ' ')}"
+                    )
+                lines.append("")
+            return {
+                "bvid": str(post["post_id"]),
+                "part": 1,
+                "title": title_raw,
+                "filename": f"{post['content_type']}_{post['post_id']}.md",
+                "markdown": "\n".join(lines),
+            }
+
+        bundle = await self.fetch_video_bundle(resolved.resolved_url or url_or_id, page=page)
         title = bundle["title"].replace('"', "'")
         lines = [
             "---",
             f'title: "{title}"',
             f"bvid: {bundle['bvid']}",
+            f"part: {bundle['part']}",
             f"uploader: {bundle['uploader']}",
             f"pubdate: {bundle['pubdate']}",
             f"duration: {bundle['duration_text']}",
             f"url: {bundle['url']}",
             "---",
             "",
-            f"# {bundle['title']}",
+            f"# {bundle['title']}" + (f" - P{bundle['part']} {bundle['part_title']}" if bundle["total_parts"] > 1 else ""),
             "",
             f"- **UP 主**：{bundle['uploader']} · **发布时间**：{bundle['pubdate']} · **时长**：{bundle['duration_text']}",
             f"- **链接**：{bundle['url']}",
@@ -1312,8 +1523,8 @@ class BiliClient:
 
         if include_comments:
             try:
-                hot = await self.fetch_comments(url_or_id, sort="hot", limit=comment_limit)
-                latest = await self.fetch_comments(url_or_id, sort="latest", limit=comment_limit)
+                hot = await self.fetch_comments(bundle["bvid"], sort="hot", limit=comment_limit)
+                latest = await self.fetch_comments(bundle["bvid"], sort="latest", limit=comment_limit)
                 lines += ["## 精选热评", ""]
                 for item in hot.get("pinned", []) + hot.get("comments", []):
                     lines.append(
@@ -1328,7 +1539,30 @@ class BiliClient:
             except Exception as exc:
                 lines += ["## 评论区", "", f"（评论拉取失败：{exc}）", ""]
 
-        return "\n".join(lines)
+        return {
+            "bvid": bundle["bvid"],
+            "part": bundle["part"],
+            "title": bundle["title"],
+            "filename": f"{bundle['bvid']}_p{bundle['part']}.md",
+            "markdown": "\n".join(lines),
+        }
+
+    async def export_markdown_note(
+        self,
+        url_or_id: str,
+        *,
+        page: int | None = None,
+        include_comments: bool = True,
+        comment_limit: int = 8,
+    ) -> str:
+        """Render a clean, Obsidian/Notion-ready Markdown note string."""
+        info = await self.export_markdown_note_info(
+            url_or_id,
+            page=page,
+            include_comments=include_comments,
+            comment_limit=comment_limit,
+        )
+        return str(info["markdown"])
 
     async def doctor(self) -> dict[str, Any]:
         """Run end-to-end health check of auth, WBI reachability, FFmpeg, and local storage."""

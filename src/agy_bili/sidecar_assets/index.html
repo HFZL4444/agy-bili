@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGY Bili Reader</title>
+<style>
+:root {
+  --bg: #0b0f1a;
+  --surface: #121826;
+  --surface-2: #1b2436;
+  --border: rgba(148, 163, 184, 0.22);
+  --border-strong: rgba(148, 163, 184, 0.36);
+  --text: #f8fafc;
+  --text-sub: #cbd5e1;
+  --muted: #94a3b8;
+  --pink: #fb7299;
+  --pink-soft: rgba(251, 114, 153, 0.18);
+  --cyan: #38bdf8;
+  --cyan-soft: rgba(56, 189, 248, 0.16);
+  --green: #34d399;
+  --green-soft: rgba(52, 211, 153, 0.16);
+  --amber: #fbbf24;
+  --danger: #fb7185;
+  --radius: 12px;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  height: 100%; background: var(--bg); color: var(--text);
+  font-family: 'Microsoft YaHei UI', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+}
+code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monospace; }
+.app {
+  display: flex; flex-direction: column; height: 100%; max-width: 920px; margin: 0 auto;
+}
+.header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 12px 14px 10px; border-bottom: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(251, 114, 153, 0.06), transparent);
+}
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--pink); box-shadow: 0 0 10px var(--pink); }
+.ver { font-size: 11px; color: var(--muted); font-weight: 600; }
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  border-radius: 999px; font-size: 11px; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--muted);
+}
+.status-pill.ok { border-color: rgba(52, 211, 153, 0.45); color: var(--green); background: var(--green-soft); }
+.status-pill.warn { border-color: rgba(251, 114, 153, 0.45); color: #fda4af; background: var(--pink-soft); }
+
+.tabs {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+  padding: 8px 12px; border-bottom: 1px solid var(--border);
+}
+.tab {
+  border: 1px solid rgba(148, 163, 184, 0.14); background: rgba(30, 41, 59, 0.38); color: var(--text-sub);
+  padding: 7px 6px; border-radius: 9px; font-size: 12px; font-weight: 600;
+  cursor: pointer; transition: all 0.15s ease;
+}
+.tab:hover { color: #ffffff; background: var(--surface-2); border-color: var(--border-strong); }
+.tab.active {
+  color: #ffffff; background: var(--pink-soft);
+  border-color: rgba(251, 114, 153, 0.58);
+}
+
+.main { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.panel { display: none; flex-direction: column; gap: 12px; }
+.panel.active { display: flex; }
+
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 10px;
+}
+.card-title {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 12px; font-weight: 700; color: var(--text);
+}
+.subtabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill-btn {
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-sub);
+  border-radius: 999px; padding: 5px 11px; font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.pill-btn.active { border-color: var(--cyan); color: #e0f2fe; background: var(--cyan-soft); }
+.pill-btn:hover { color: #ffffff; }
+
+.row { display: flex; gap: 8px; align-items: center; }
+.input {
+  flex: 1; min-width: 0; background: rgba(2, 6, 23, 0.55); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 9px; padding: 8px 10px;
+  font-size: 12px; outline: none;
+}
+.input:focus { border-color: var(--cyan); }
+
+.btn {
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text);
+  border-radius: 9px; padding: 7px 12px; font-size: 12px; font-weight: 600;
+  cursor: pointer; white-space: nowrap; transition: opacity 0.15s ease;
+}
+.btn:hover { opacity: 0.9; border-color: var(--cyan); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn.primary { background: var(--pink); border-color: var(--pink); color: #fff; }
+.btn.cyan { background: var(--cyan-soft); border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }
+.btn.green { background: var(--green-soft); border-color: rgba(52, 211, 153, 0.45); color: #6ee7b7; }
+.btn.sm { padding: 4px 9px; font-size: 11px; border-radius: 7px; }
+
+.feed-list { display: flex; flex-direction: column; gap: 8px; }
+.feed-item {
+  display: grid; grid-template-columns: 108px 1fr; gap: 10px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 8px; align-items: center;
+}
+.feed-item:hover { border-color: var(--border-strong); }
+.thumb-wrap {
+  position: relative; width: 108px; height: 64px; border-radius: 7px;
+  overflow: hidden; background: #020617;
+}
+.thumb-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dur-badge {
+  position: absolute; right: 4px; bottom: 4px; background: rgba(2, 6, 23, 0.84);
+  color: #f8fafc; font-size: 10px; padding: 1px 5px; border-radius: 4px;
+}
+.feed-body { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.feed-title {
+  font-size: 12px; font-weight: 600; color: var(--text);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.feed-meta { font-size: 11px; color: var(--text-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed-actions { display: flex; gap: 6px; margin-top: 2px; }
+
+.summary-box {
+  background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 9px; padding: 10px; font-size: 12px; color: var(--text); white-space: pre-wrap;
+}
+.chapters { display: flex; flex-wrap: wrap; gap: 6px; }
+.chap-pill {
+  font-size: 11px; padding: 3px 8px; border-radius: 6px;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text-sub);
+}
+.part-pill {
+  font-size: 11px; padding: 4px 9px; border-radius: 7px; cursor: pointer;
+  background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text-sub);
+}
+.part-pill:hover { color: #fff; border-color: var(--cyan); }
+.part-pill.active { background: var(--cyan-soft); border-color: var(--cyan); color: #e0f2fe; font-weight: 700; }
+.post-body {
+  background: rgba(2, 6, 23, 0.45); border: 1px solid var(--border); border-radius: 9px;
+  padding: 10px; font-size: 12px; color: var(--text); white-space: pre-wrap; line-height: 1.65;
+}
+.post-img-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; }
+.post-img-grid img {
+  width: 100%; height: 92px; object-fit: cover; border-radius: 7px;
+  border: 1px solid var(--border-strong); background: #020617;
+}
+.check-row {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-sub); cursor: pointer;
+}
+.storyboard-img {
+  width: 100%; border-radius: 9px; border: 1px solid var(--border-strong); display: block;
+}
+.peak-list { display: flex; flex-direction: column; gap: 6px; }
+.peak-item {
+  background: var(--surface-2); border-radius: 8px; padding: 7px 9px;
+  border-left: 3px solid var(--pink); font-size: 11px;
+}
+.comment-item {
+  background: var(--surface-2); border-radius: 8px; padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 4px; font-size: 12px;
+}
+.comment-head { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.sub-reply {
+  margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--border-strong);
+  font-size: 11px; color: var(--muted);
+}
+
+.qr-box {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 16px; background: rgba(2, 6, 23, 0.45); border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+}
+.qr-box img { width: 192px; height: 192px; border-radius: 10px; background: #fff; padding: 8px; }
+
+.kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.kv {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 9px; padding: 8px 10px;
+}
+.kv-k { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+.kv-v { font-size: 12px; font-weight: 700; margin-top: 2px; word-break: break-all; }
+
+.note-preview {
+  width: 100%; min-height: 260px; max-height: 420px; overflow: auto;
+  background: rgba(2, 6, 23, 0.65); border: 1px solid var(--border);
+  border-radius: 9px; padding: 10px; font-size: 11px; color: #cbd5e1; white-space: pre-wrap;
+}
+.muted { color: var(--muted); font-size: 12px; }
+.error-box {
+  background: rgba(244, 63, 94, 0.12); border: 1px solid rgba(244, 63, 94, 0.35);
+  color: #fda4af; border-radius: 9px; padding: 9px 11px; font-size: 12px;
+}
+.toast {
+  position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.96); color: #f8fafc;
+  border: 1px solid rgba(52, 211, 153, 0.55); border-radius: 999px;
+  padding: 7px 16px; font-size: 12px; font-weight: 600;
+  opacity: 0; pointer-events: none; transition: opacity 0.18s ease; z-index: 99;
+}
+.toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="header">
+    <div class="brand">
+      <span class="dot"></span>
+      <span>AGY Bili</span>
+      <span class="ver mono" id="verTag">v0.5.0</span>
+    </div>
+    <button class="status-pill" id="statusPill" onclick="switchTab('auth')">检测中...</button>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="feeds" onclick="switchTab('feeds')">我的片单</button>
+    <button class="tab" data-tab="inspect" onclick="switchTab('inspect')">视频速览</button>
+    <button class="tab" data-tab="auth" onclick="switchTab('auth')">扫码认证</button>
+    <button class="tab" data-tab="note" onclick="switchTab('note')">导出笔记</button>
+  </div>
+
+  <div class="main">
+    <!-- TAB 1: FEEDS -->
+    <section class="panel active" id="panel-feeds">
+      <div class="card">
+        <div class="subtabs">
+          <button class="pill-btn active" data-src="history" onclick="loadFeed('history', this)">观看历史</button>
+          <button class="pill-btn" data-src="toview" onclick="loadFeed('toview', this)">稍后再看</button>
+          <button class="pill-btn" data-src="fav" onclick="loadFeed('fav', this)">收藏夹</button>
+          <button class="pill-btn" data-src="search" onclick="showSearchMode(this)">站内搜索</button>
+        </div>
+        <div class="row" id="searchRow" style="display:none;">
+          <input class="input" id="searchInput" placeholder="输入关键词搜索B站视频..." onkeydown="if(event.key==='Enter')runSearch()">
+          <button class="btn primary" onclick="runSearch()">搜索</button>
+        </div>
+        <div class="subtabs" id="favFolders" style="display:none;"></div>
+      </div>
+      <div id="feedContainer" class="feed-list">
+        <div class="muted" style="padding:16px;text-align:center;">正在加载观看历史...</div>
+      </div>
+    </section>
+
+    <!-- TAB 2: INSPECT -->
+    <section class="panel" id="panel-inspect">
+      <div class="card">
+        <div class="row">
+          <input class="input" id="inspectInput" placeholder="粘贴视频BV、b23.tv、动态opus、专栏cv或合集链接..." onkeydown="if(event.key==='Enter')runInspect()">
+          <button class="btn primary" id="inspectBtn" onclick="runInspect()">解析</button>
+        </div>
+      </div>
+      <div id="inspectContainer">
+        <div class="card">
+          <div class="muted">粘贴任意B站视频、多P网课、合集、动态（opus/t.bilibili.com）或专栏（cv）链接，或在「我的片单」点击「速览」，即可查看AI摘要、跨P搜字幕、弹幕高能6宫格与评论区避坑雷达。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: AUTH & HEALTH -->
+    <section class="panel" id="panel-auth">
+      <div class="card">
+        <div class="card-title">
+          <span>B站本地扫码登录（100%只读 · 自动续期）</span>
+          <span class="ver">凭证仅存本机</span>
+        </div>
+        <div class="row" style="flex-wrap:wrap;">
+          <button class="btn primary" onclick="startQrLogin()">生成登录二维码</button>
+          <button class="btn cyan" onclick="refreshCookie()">检查/刷新Cookie</button>
+          <button class="btn" onclick="refreshStatus()">刷新健康检查</button>
+          <button class="btn" onclick="doLogout()">退出登录</button>
+        </div>
+        <div id="qrArea"></div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>环境与连通性诊断</span></div>
+        <div class="kv-grid" id="healthGrid">
+          <div class="kv"><div class="kv-k">状态</div><div class="kv-v">加载中...</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: NOTE EXPORT -->
+    <section class="panel" id="panel-note">
+      <div class="card">
+        <div class="card-title"><span>一键导出Obsidian/Notion Markdown笔记</span></div>
+        <div class="row">
+          <input class="input" id="noteInput" placeholder="输入视频BV、动态、专栏或合集链接..." onkeydown="if(event.key==='Enter')runExportNote()">
+          <button class="btn primary" id="noteBtn" onclick="runExportNote()">生成笔记</button>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="noteAllParts">
+          <span>批量导出整套多P/合集目录（自动生成00_课程总目录.md与Obsidian双链，最多前25集）</span>
+        </label>
+        <div id="noteActions" class="row" style="display:none;flex-wrap:wrap;">
+          <button class="btn green sm" onclick="copyNote()">复制Markdown</button>
+          <button class="btn cyan sm" onclick="downloadNote()">下载.md文件</button>
+          <span class="muted mono" id="noteSavedPath" style="font-size:11px;"></span>
+        </div>
+        <pre class="note-preview mono" id="notePreview" style="display:none;"></pre>
+      </div>
+    </section>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const BOOT = window.__SIDECAR_BOOT__ || {};
+const TOKEN = new URLSearchParams(window.location.search).get('token') || BOOT.token || '';
+let pollTimer = null;
+let currentInspectData = null;
+let currentCommentTab = 'latest';
+let currentNote = null;
+
+if (BOOT.version) document.getElementById('verTag').textContent = 'v' + BOOT.version;
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function esc(str) {
+  return String(str ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({'X-Sidecar-Token': TOKEN}, opts.headers || {});
+  if (opts.body && typeof opts.body === 'object') {
+    headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(opts.body);
+  }
+  const resp = await fetch(path, Object.assign({}, opts, { headers }));
+  const data = await resp.json();
+  if (!resp.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + resp.status));
+  return data;
+}
+
+function thumbUrl(raw) {
+  if (!raw) return '';
+  return '/api/thumb?url=' + encodeURIComponent(raw) + '&token=' + encodeURIComponent(TOKEN);
+}
+
+function mediaUrl(relPathUrl) {
+  const sep = relPathUrl.includes('?') ? '&' : '?';
+  return relPathUrl + sep + 'token=' + encodeURIComponent(TOKEN);
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
+  document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === 'panel-' + name));
+}
+
+function copyPrompt(bvid, title) {
+  const prompt = `用agy-bili总结这个B站视频（${title || bvid}）的核心内容，并检查最新评论区有没有失效或踩坑提醒：https://www.bilibili.com/video/${bvid}`;
+  navigator.clipboard.writeText(prompt).then(() => toast('已复制AI总结指令，粘贴到对话即可！')).catch(() => toast('复制失败，请手动复制'));
+}
+
+function inspectVideo(bvid) {
+  document.getElementById('inspectInput').value = bvid;
+  document.getElementById('noteInput').value = bvid;
+  switchTab('inspect');
+  runInspect();
+}
+
+async function refreshStatus() {
+  const pill = document.getElementById('statusPill');
+  const grid = document.getElementById('healthGrid');
+  try {
+    const d = await api('/api/status');
+    const auth = d.auth || {};
+    if (auth.logged_in) {
+      pill.className = 'status-pill ok';
+      pill.textContent = '已登录 · ' + (auth.uname || ('UID ' + auth.mid));
+    } else {
+      pill.className = 'status-pill warn';
+      pill.textContent = '未登录 · 点此扫码';
+    }
+    const proxyMode = d.proxy_mode || (d.proxy && d.proxy.mode) || 'direct';
+    const ffmpegOk = Boolean(d.ffmpeg_ok ?? d.ffmpeg_available);
+    const wbiOk = Boolean(d.wbi_keys_ok ?? d.wbi_reachable);
+    const cachedCount = Number(d.cached_videos ?? d.cache_files ?? 0);
+    const mediaCount = Number(d.media_files ?? 0);
+    const mediaMb = d.media_mb != null ? (' · ' + d.media_mb + ' MB') : '';
+    grid.innerHTML = `
+      <div class="kv"><div class="kv-k">登录状态</div><div class="kv-v" style="color:${auth.logged_in ? 'var(--green)' : 'var(--amber)'};">${auth.logged_in ? '有效 (' + esc(auth.uname || auth.mid) + ')' : '匿名模式'}</div></div>
+      <div class="kv"><div class="kv-k">自动续期凭证</div><div class="kv-v" style="color:${auth.has_refresh_token ? 'var(--green)' : 'var(--muted)'};">${auth.has_refresh_token ? '已就绪 (RSA-OAEP)' : '未获取'}</div></div>
+      <div class="kv"><div class="kv-k">代理策略</div><div class="kv-v" style="color:var(--cyan);">${esc(proxyMode)}${d.proxy_url ? ' (' + esc(d.proxy_url) + ')' : ''}</div></div>
+      <div class="kv"><div class="kv-k">FFmpeg</div><div class="kv-v" style="color:${ffmpegOk ? 'var(--green)' : 'var(--amber)'};" title="${esc(d.ffmpeg_path || '')}">${ffmpegOk ? '可用 (已就绪)' : '未安装（仅影响抽帧/音频）'}</div></div>
+      <div class="kv"><div class="kv-k">WBI签名</div><div class="kv-v" style="color:${wbiOk ? 'var(--green)' : 'var(--danger)'};" title="${esc(d.wbi_error || '')}">${wbiOk ? '连通正常' : ('异常' + (d.wbi_error ? ' · ' + esc(d.wbi_error) : ''))}</div></div>
+      <div class="kv"><div class="kv-k">本地缓存</div><div class="kv-v">${cachedCount} 条视频 / ${mediaCount} 媒体${esc(mediaMb)}</div></div>
+    `;
+  } catch (err) {
+    pill.className = 'status-pill warn';
+    pill.textContent = '诊断异常';
+    grid.innerHTML = `<div class="error-box" style="grid-column:1/-1;">${esc(err.message)}</div>`;
+  }
+}
+
+function renderVideoCards(items) {
+  const box = document.getElementById('feedContainer');
+  if (!items || !items.length) {
+    box.innerHTML = '<div class="card"><div class="muted">这里暂时没有视频，可以先在「扫码认证」里完成B站登录。</div></div>';
+    return;
+  }
+  box.innerHTML = items.map((v) => {
+    const bvid = v.bvid || '';
+    const title = v.title || bvid;
+    const author = v.uploader || v.author || v.owner || '';
+    const dur = v.duration || (v.duration_sec ? Math.floor(v.duration_sec / 60) + ':' + String(Math.floor(v.duration_sec % 60)).padStart(2, '0') : '');
+    const pic = v.cover || v.pic || '';
+    return `
+      <div class="feed-item">
+        <div class="thumb-wrap">
+          ${pic ? `<img src="${thumbUrl(pic)}" loading="lazy" alt="">` : ''}
+          ${dur ? `<span class="dur-badge mono">${esc(dur)}</span>` : ''}
+        </div>
+        <div class="feed-body">
+          <div class="feed-title" title="${esc(title)}">${esc(title)}</div>
+          <div class="feed-meta">${esc(author)}${bvid ? ' · ' + esc(bvid) : ''}</div>
+          <div class="feed-actions">
+            <button class="btn cyan sm" onclick="inspectVideo('${esc(bvid)}')">速览</button>
+            <button class="btn sm" onclick="copyPrompt('${esc(bvid)}', ${JSON.stringify(title).replace(/"/g, '&quot;')})">复制AI指令</button>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function loadFeed(source, btnEl, target = '') {
+  if (btnEl) {
+    document.querySelectorAll('#panel-feeds > .card > .subtabs .pill-btn').forEach((b) => b.classList.remove('active'));
+    btnEl.classList.add('active');
+  }
+  document.getElementById('searchRow').style.display = 'none';
+  if (source !== 'fav') document.getElementById('favFolders').style.display = 'none';
+  const box = document.getElementById('feedContainer');
+  box.innerHTML = '<div class="muted" style="padding:16px;text-align:center;">正在加载...</div>';
+  try {
+    const q = new URLSearchParams({ source, limit: '18' });
+    if (target) q.set('target', target);
+    const data = await api('/api/list?' + q.toString());
+    if (source === 'fav' && !target && Array.isArray(data.folders)) {
+      const fBox = document.getElementById('favFolders');
+      fBox.style.display = 'flex';
+      fBox.innerHTML = data.folders.map((f, idx) =>
+        `<button class="pill-btn ${idx === 0 ? 'active' : ''}" onclick="loadFeed('fav', null, '${esc(f.media_id)}'); this.parentElement.querySelectorAll('.pill-btn').forEach(x=>x.classList.remove('active')); this.classList.add('active');">${esc(f.title)} (${f.media_count})</button>`
+      ).join('');
+      if (data.folders.length > 0) {
+        return loadFeed('fav', null, String(data.folders[0].media_id));
+      }
+      box.innerHTML = '<div class="card"><div class="muted">未找到公开或个人收藏夹。</div></div>';
+      return;
+    }
+    renderVideoCards(data.videos || data.items || []);
+  } catch (err) {
+    box.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+  }
+}
+
+function showSearchMode(btnEl) {
+  document.querySelectorAll('#panel-feeds > .card > .subtabs .pill-btn').forEach((b) => b.classList.remove('active'));
+  btnEl.classList.add('active');
+  document.getElementById('favFolders').style.display = 'none';
+  document.getElementById('searchRow').style.display = 'flex';
+  document.getElementById('searchInput').focus();
+}
+
+async function runSearch() {
+  const kw = document.getElementById('searchInput').value.trim();
+  if (!kw) return;
+  const box = document.getElementById('feedContainer');
+  box.innerHTML = '<div class="muted" style="padding:16px;text-align:center;">正在搜索...</div>';
+  try {
+    const data = await api('/api/search?keyword=' + encodeURIComponent(kw) + '&limit=15');
+    renderVideoCards(data.results || data.videos || []);
+  } catch (err) {
+    box.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+  }
+}
+
+function copyUrlPrompt(url, title) {
+  const prompt = `用agy-bili帮我读取并总结这个B站内容（${title || url}），顺便看看评论区有没有补充或避坑提醒：${url}`;
+  navigator.clipboard.writeText(prompt).then(() => toast('已复制AI总结指令，粘贴到对话即可！')).catch(() => toast('复制失败，请手动复制'));
+}
+
+async function runInspect(pageNum = null) {
+  const url = document.getElementById('inspectInput').value.trim();
+  if (!url) return;
+  document.getElementById('noteInput').value = url;
+  const box = document.getElementById('inspectContainer');
+  const btn = document.getElementById('inspectBtn');
+  btn.disabled = true;
+  box.innerHTML = '<div class="card"><div class="muted">正在智能识别目标并拉取内容与评论雷达...</div></div>';
+  try {
+    const body = pageNum ? { url, page: pageNum } : { url };
+    currentInspectData = await api('/api/inspect', { method: 'POST', body });
+    renderInspect();
+  } catch (err) {
+    box.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runSeriesSearch() {
+  const url = document.getElementById('inspectInput').value.trim();
+  const qEl = document.getElementById('seriesQueryInput');
+  const q = qEl ? qEl.value.trim() : '';
+  const area = document.getElementById('seriesSearchArea');
+  if (!url || !q || !area) return;
+  area.innerHTML = '<div class="muted">正在限流并发检索多P/合集字幕，请稍候...</div>';
+  try {
+    const res = await api('/api/series', { method: 'POST', body: { url, mode: 'search', query: q, max_items: 25 } });
+    if (!res.results || !res.results.length) {
+      area.innerHTML = `<div class="muted">扫描了第${esc(res.scanned_range)}集（共${res.total_items}集），未在可用字幕中匹配到「${esc(q)}」。</div>`;
+      return;
+    }
+    area.innerHTML = `
+      <div class="muted">扫描第${esc(res.scanned_range)}集，命中${res.matched_items}集：</div>
+      <div class="peak-list">${res.results.map((r) => `
+        <div class="peak-item">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <strong>第${r.index}集 · ${esc(r.title)}（${r.match_count}处）</strong>
+            <button class="btn cyan sm" onclick="document.getElementById('inspectInput').value='${esc(r.url)}'; runInspect(${r.page});">定位此P</button>
+          </div>
+          ${(r.hits || []).map((h) => `<div class="muted" style="margin-top:3px;"><span class="mono" style="color:var(--cyan);">[${esc(h.time)}]</span> ${esc(h.snippet)}</div>`).join('')}
+        </div>`).join('')}</div>`;
+  } catch (err) {
+    area.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+  }
+}
+
+function renderInspect() {
+  const d = currentInspectData;
+  if (!d) return;
+  const box = document.getElementById('inspectContainer');
+
+  if (d.content_type === 'opus' || d.content_type === 'article') {
+    const p = d.post || {};
+    const imgs = Array.isArray(p.images) ? p.images : [];
+    const label = d.content_type === 'article' ? 'B站专栏' : 'B站动态/Opus';
+    box.innerHTML = `
+      <div class="card">
+        <div style="font-size:14px;font-weight:700;">${esc(p.title || label + ' · ' + (p.post_id || ''))}</div>
+        <div class="muted" style="color:var(--text-sub);">${esc(label)} · ${esc(p.author || '')} · ${esc(p.pubdate || '')} · 配图${p.total_images || imgs.length}张</div>
+        <div class="row" style="flex-wrap:wrap;">
+          <button class="btn primary sm" onclick="copyUrlPrompt('${esc(p.url || '')}', ${JSON.stringify(p.title || p.post_id || '').replace(/"/g, '&quot;')})">复制AI总结指令</button>
+          <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=false; switchTab('note'); runExportNote();">导出Markdown笔记</button>
+        </div>
+        <div class="post-body">${esc(p.content || '（无文字正文）')}</div>
+        ${imgs.length ? `<div class="post-img-grid">${imgs.slice(0, 9).map(u => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${thumbUrl(u)}" loading="lazy" alt=""></a>`).join('')}</div>` : ''}
+        ${p.attached_video ? `<div class="summary-box">关联视频：<strong>${esc(p.attached_video.title)}</strong> <button class="btn cyan sm" style="margin-left:6px;" onclick="inspectVideo('${esc(p.attached_video.bvid)}')">速览该视频</button></div>` : ''}
+      </div>
+      <div class="card">
+        <div class="card-title"><span>评论区勘误雷达</span></div>
+        <div id="commentsArea"></div>
+      </div>`;
+    currentCommentTab = 'latest';
+    renderComments();
+    return;
+  }
+
+  if (d.content_type === 'series' && d.series) {
+    const s = d.series;
+    const items = s.items || [];
+    box.innerHTML = `
+      <div class="card">
+        <div style="font-size:14px;font-weight:700;">${esc(s.title || s.series_id)}</div>
+        <div class="muted" style="color:var(--text-sub);">合集/播单 · 共${s.total_items || items.length}集 · 总时长${esc(s.total_duration || '')}</div>
+        <div class="row" style="flex-wrap:wrap;">
+          <input class="input" id="seriesQueryInput" placeholder="输入关键词跨集搜字幕（并发限流）..." onkeydown="if(event.key==='Enter')runSeriesSearch()">
+          <button class="btn primary sm" onclick="runSeriesSearch()">跨集搜字幕</button>
+          <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=true; switchTab('note'); runExportNote();">整套导Obsidian</button>
+        </div>
+        <div id="seriesSearchArea"></div>
+        <div class="peak-list">${items.slice(0, 30).map(it => `
+          <div class="comment-item" style="flex-direction:row;justify-content:space-between;align-items:center;">
+            <span><strong class="mono">${String(it.index).padStart(2,'0')}</strong> ${esc(it.title)} <span class="muted mono">(${esc(it.duration)})</span></span>
+            <button class="btn cyan sm" onclick="inspectVideo('${esc(it.bvid)}')">速览</button>
+          </div>`).join('')}</div>
+      </div>`;
+    return;
+  }
+
+  const v = d.video || {};
+  const bvid = v.bvid || '';
+  const uploader = v.uploader || v.author || '';
+  const durText = v.duration_text || v.duration || '';
+  const subSrc = v.subtitle_source && v.subtitle_source !== 'none' ? v.subtitle_source : '';
+  const aiSum = v.ai_summary || {};
+  const outlineLines = Array.isArray(aiSum.outline)
+    ? aiSum.outline.map(o => '• [' + (o.time || '00:00') + '] ' + (o.title || '')).join('\n')
+    : '';
+  const summaryText = [aiSum.summary || '', outlineLines].filter(Boolean).join('\n');
+  const chapters = v.chapters || [];
+  const pages = Array.isArray(v.pages) ? v.pages : [];
+  const hasSeries = (v.total_parts && v.total_parts > 1) || Boolean(v.ugc_season);
+  const seasonLabel = v.ugc_season ? `所属合集「${v.ugc_season.title}」（共${v.ugc_season.total_items}集）` : `多P视频（共${v.total_parts}P）`;
+
+  box.innerHTML = `
+    <div class="card">
+      <div style="font-size:14px;font-weight:700;">${esc(v.title || bvid)}</div>
+      <div class="muted" style="color:var(--text-sub);">${esc(uploader)} · ${esc(bvid)} · P${v.part || 1}/${v.total_parts || 1} · 时长${esc(durText)} · 字幕${subSrc ? esc(subSrc) : '无字幕'}</div>
+      <div class="row" style="flex-wrap:wrap;">
+        <button class="btn primary sm" onclick="copyPrompt('${esc(bvid)}', ${JSON.stringify(v.title || bvid).replace(/"/g, '&quot;')})">复制AI总结指令</button>
+        <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=false; switchTab('note'); runExportNote();">一键导Obsidian笔记</button>
+      </div>
+      ${summaryText ? `<div class="summary-box"><strong>B站官方AI摘要</strong>\n${esc(summaryText)}</div>` : ''}
+      ${chapters.length ? `<div class="chapters">${chapters.map(c => `<span class="chap-pill mono">${esc(c.time || c.start || '')} ${esc(c.title || '')}</span>`).join('')}</div>` : ''}
+    </div>
+    ${hasSeries ? `
+    <div class="card">
+      <div class="card-title">
+        <span>${esc(seasonLabel)} · 跨P字幕检索</span>
+        <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=true; switchTab('note'); runExportNote();">整套导Obsidian</button>
+      </div>
+      ${pages.length > 1 ? `<div class="chapters">${pages.slice(0, 20).map(p => `<button class="part-pill ${p.page === v.part ? 'active' : ''}" onclick="runInspect(${p.page})">P${p.page} ${esc(p.part).slice(0, 14)}</button>`).join('')}</div>` : ''}
+      <div class="row">
+        <input class="input" id="seriesQueryInput" placeholder="输入知识点关键词，跨P定位具体哪一集哪一秒..." onkeydown="if(event.key==='Enter')runSeriesSearch()">
+        <button class="btn cyan sm" onclick="runSeriesSearch()">跨P搜字幕</button>
+      </div>
+      <div id="seriesSearchArea"></div>
+    </div>` : ''}
+    <div class="card">
+      <div class="card-title">
+        <span>视觉故事板（HTTP Range-Seek · ≈130KB）</span>
+      </div>
+      <div class="row" style="flex-wrap:wrap;">
+        <button class="btn primary sm" id="btnPeaks" onclick="runStoryboard('peaks')">弹幕高能6宫格 (peaks)</button>
+        <button class="btn cyan sm" id="btnUniform" onclick="runStoryboard('storyboard')">均匀6宫格 (storyboard)</button>
+      </div>
+      <div id="storyboardArea"><div class="muted">按需点击上方按钮，自动定位弹幕密度最高时刻或均匀扫全片，零整片下载。</div></div>
+    </div>
+    <div class="card">
+      <div class="card-title">
+        <span>评论区避坑雷达</span>
+        <div class="subtabs">
+          <button class="pill-btn ${currentCommentTab==='latest'?'active':''}" onclick="currentCommentTab='latest'; renderComments();">最新评论</button>
+          <button class="pill-btn ${currentCommentTab==='hot'?'active':''}" onclick="currentCommentTab='hot'; renderComments();">高赞热评</button>
+        </div>
+      </div>
+      <div id="commentsArea"></div>
+    </div>
+  `;
+  renderComments();
+}
+
+function renderComments() {
+  if (!currentInspectData) return;
+  const pack = currentCommentTab === 'latest' ? currentInspectData.latest_comments : currentInspectData.hot_comments;
+  const list = [...(pack.pinned || []), ...(pack.comments || [])];
+  const area = document.getElementById('commentsArea');
+  if (!area) return;
+  if (pack.error) {
+    area.innerHTML = `<div class="error-box">${esc(pack.error)}</div>`;
+    return;
+  }
+  if (!list.length) {
+    area.innerHTML = '<div class="muted">暂无评论数据（未登录时B站会隐藏部分最新评论）。</div>';
+    return;
+  }
+  area.innerHTML = `<div class="peak-list">${list.map((c) => `
+    <div class="comment-item">
+      <div class="comment-head"><span>${esc(c.author || '用户')}</span><span>赞 ${c.likes || 0} · ${esc(c.time || '')}</span></div>
+      <div>${esc(c.content || '')}</div>
+      ${(c.top_replies || []).map(r => `<div class="sub-reply">↳ ${esc(r.author || '')}：${esc(r.content || '')}</div>`).join('')}
+    </div>`).join('')}</div>`;
+}
+
+async function runStoryboard(mode) {
+  if (!currentInspectData || !currentInspectData.video) return;
+  const bvid = currentInspectData.video.bvid;
+  const area = document.getElementById('storyboardArea');
+  area.innerHTML = `<div class="muted">正在调用FFmpeg抽取${mode === 'peaks' ? '弹幕高能锚点' : '均匀'}6宫格故事板，通常需要5~12秒...</div>`;
+  try {
+    const res = await api('/api/storyboard', { method: 'POST', body: { url: bvid, mode, count: 6 } });
+    const kb = Math.round((res.bytes || 0) / 1024);
+    let peaksHtml = '';
+    if (Array.isArray(res.peaks) && res.peaks.length) {
+      peaksHtml = `<div class="peak-list">${res.peaks.map((p) => `
+        <div class="peak-item">
+          <strong class="mono">${esc(p.time)}</strong> · 热度 #${p.rank}（${p.danmaku_count}条弹幕）
+          ${(p.sample_danmaku && p.sample_danmaku.length) ? `<div class="muted" style="margin-top:2px;">「${p.sample_danmaku.map(esc).join('」 「')}」</div>` : ''}
+        </div>`).join('')}</div>`;
+    }
+    area.innerHTML = `
+      <img class="storyboard-img" src="${mediaUrl(res.image_url)}" alt="storyboard">
+      <div class="muted">规格 ${esc(res.grid)} · ${kb} KB · 时间点 ${esc((res.timestamps || []).join(', '))}</div>
+      ${peaksHtml}
+    `;
+  } catch (err) {
+    area.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+  }
+}
+
+async function startQrLogin() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  const area = document.getElementById('qrArea');
+  area.innerHTML = '<div class="muted">正在向B站申请本地登录二维码...</div>';
+  try {
+    const res = await api('/api/login/start', { method: 'POST', body: {} });
+    area.innerHTML = `
+      <div class="qr-box">
+        ${res.qr_data_uri ? `<img src="${res.qr_data_uri}" alt="Bilibili QR">` : ''}
+        <div id="qrStatusText" class="muted">请使用B站手机App扫码并确认登录，系统正在自动轮询...</div>
+      </div>`;
+    const key = res.qrcode_key;
+    pollTimer = setInterval(async () => {
+      try {
+        const p = await api('/api/login/poll', { method: 'POST', body: { qrcode_key: key } });
+        const st = document.getElementById('qrStatusText');
+        if (p.status === 'success') {
+          clearInterval(pollTimer); pollTimer = null;
+          if (st) st.textContent = '登录成功！已启用本地自动续期。';
+          toast('B站登录成功！');
+          refreshStatus();
+          loadFeed('history');
+        } else if (p.status === 'expired') {
+          clearInterval(pollTimer); pollTimer = null;
+          if (st) st.textContent = '二维码已过期，请重新点击生成。';
+        } else if (st) {
+          st.textContent = p.message || '等待手机端确认...';
+        }
+      } catch (_) {}
+    }, 2500);
+  } catch (err) {
+    area.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+  }
+}
+
+async function refreshCookie() {
+  try {
+    const res = await api('/api/login/refresh', { method: 'POST', body: {} });
+    toast(res.refreshed ? 'Cookie已成功轮换续期！' : (res.message || '当前Cookie依然有效'));
+    refreshStatus();
+  } catch (err) {
+    toast('刷新失败：' + err.message);
+  }
+}
+
+async function doLogout() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  try {
+    await api('/api/login/logout', { method: 'POST', body: {} });
+    document.getElementById('qrArea').innerHTML = '';
+    toast('已清除本地登录凭证');
+    refreshStatus();
+  } catch (err) {
+    toast('退出失败：' + err.message);
+  }
+}
+
+async function runExportNote() {
+  const url = document.getElementById('noteInput').value.trim();
+  if (!url) return;
+  const allParts = Boolean(document.getElementById('noteAllParts')?.checked);
+  const btn = document.getElementById('noteBtn');
+  const pre = document.getElementById('notePreview');
+  btn.disabled = true;
+  pre.style.display = 'block';
+  pre.textContent = allParts
+    ? '正在并发拉取多P/合集字幕并生成Obsidian双链总目录与分集笔记...'
+    : '正在组装YAML头、官方AI摘要、时间戳字幕与评论避坑笔记...';
+  try {
+    currentNote = await api('/api/note', { method: 'POST', body: { url, save_local: true, all_parts: allParts } });
+    pre.textContent = currentNote.markdown || '';
+    document.getElementById('noteActions').style.display = 'flex';
+    document.getElementById('noteSavedPath').textContent = currentNote.saved_path
+      ? (allParts ? `已批量导出${currentNote.exported_count}/${currentNote.total_items}集至：${currentNote.saved_path}` : ('已保存：' + currentNote.saved_path))
+      : '';
+    toast(allParts ? `已批量导出${currentNote.exported_count}集Obsidian笔记！` : '笔记已生成并保存到本地！');
+  } catch (err) {
+    pre.textContent = '导出失败：' + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function copyNote() {
+  if (!currentNote) return;
+  navigator.clipboard.writeText(currentNote.markdown || '').then(() => toast('Markdown已复制到剪贴板'));
+}
+
+function downloadNote() {
+  if (!currentNote) return;
+  const blob = new Blob([currentNote.markdown || ''], { type: 'text/markdown;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = currentNote.filename || 'bilibili_note.md';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+refreshStatus();
+loadFeed('history');
+</script>
+</body>
+</html>

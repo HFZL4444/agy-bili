@@ -16,7 +16,8 @@ Sending a `b23.tv` or `bilibili.com` link to an AI coding agent normally hits th
 
 - **Direct-First Proxy Resilience**: Connects directly to Bilibili endpoints (`trust_env=False`) and strips proxy env vars from FFmpeg stream fetches by default so keeping Clash/VPN on for AI models won't trigger Bilibili overseas-IP throttling. Override anytime with `AGY_BILI_PROXY=system` or `AGY_BILI_PROXY=http://127.0.0.1:7897`.
 - **Scan Once, Stay Signed In**: Local Bilibili Web QR login stores `SESSDATA`, `bili_jct`, and `refresh_token` (`ac_time_value`) locally in `~/.agy-bili/login-state.json` and automatically performs RSA-OAEP-SHA256 `cookie/refresh` rotation before cookies expire—no F12 cookie hunting and no repeated scans.
-- **Official AI Summary + Cursor-Paged Subtitles (`bili_extract`)**: Resolves `b23.tv` short links, mobile share text, `BV`/`av` IDs, and `?p=2` multi-part videos; returns Bilibili's official WBI-signed AI outline (`ai_summary`), chapters, and CC/AI subtitles with `overview`, `cursor` paging, `at_time` windows, `lang` selection, and `query` keyword search.
+- **Official AI Summary, Cursor-Paged Subtitles, Dynamics/Opus & Articles (`bili_extract`)**: Auto-routes `b23.tv` short links, mobile share text, `BV`/`av` IDs, `?p=N` parts, dynamics/Opus (`t.bilibili.com`, `bilibili.com/opus/...`), and column articles (`bilibili.com/read/cv...`); returns official WBI-signed AI outlines (`ai_summary`), chapters, CC/AI subtitles (`overview`, `cursor`, `at_time`, `lang`, `query`), or clean post text + images + latest comment radar.
+- **Multi-Part Course & Collection Knowledge Engine (`bili_series`)**: Parses single-BV multi-part courses (`?p=1..N`), UP collections (`ugc_season` / `collectiondetail` / `lists?type=season`), and series playlists (`seriesdetail`). Supports low-token full outlines, rate-limited concurrent cross-part subtitle search (`Semaphore(4)` + cache reuse) pinpointing exact part & `MM:SS` timestamp hits, and one-click batch Obsidian export (`00_课程总目录.md` with `[[wikilinks]]`).
 - **Hot & Latest Comments Radar (`bili_comments`)**: Multi-page pagination up to 50 comments across pinned, `hot` (with automatic sub-reply hydration), and **`latest` chronological comments** so your agent catches real-world feedback like "this tutorial stopped working last week".
 - **Native Antigravity Visual Sidebar (`sidecars/bili_pane/`) & Local Web UI (`agy-bili ui`)**: Open `[AGY Bili](sidecar://agy-bili/bili_pane/)` right inside Antigravity's Auxiliary Pane to scan the QR login code visually, browse Watch History / Watch Later / Favorites cards, inspect official AI summaries and latest comment gotchas, preview 6-frame storyboards, and export Obsidian notes—zero Node.js dependencies, loopback `127.0.0.1` + CSRF token guard.
 - **On-Demand FFmpeg Danmaku-Peak Storyboards, Uniform Grids, Keyframes, Audio & Clips (`bili_media`)**:
@@ -71,6 +72,9 @@ Scan the QR code with the Bilibili mobile app, confirm on your phone, and you're
 ## Using with Any Standard MCP Client (Claude Code / Codex / Cursor)
 
 ```bash
+# Run directly with uvx (after PyPI release) or install via pip
+pip install agy-bili
+# Or from source:
 pip install -e .
 ```
 
@@ -80,19 +84,23 @@ Add to your MCP config:
 {
   "mcpServers": {
     "agy-bili": {
-      "command": "agy-bili-mcp"
+      "command": "uvx",
+      "args": ["--from", "agy-bili", "agy-bili-mcp"]
     }
   }
 }
 ```
+
+Or if installed via `pip install agy-bili`, set `"command": "agy-bili-mcp"` (and run `agy-bili ui` anytime to open the local visual workbench).
 
 ## MCP Tools
 
 | Tool | Purpose |
 | :--- | :--- |
 | `bili_login` | `start` (generate local QR), `poll` (finish login), `status`, `refresh`, `logout` |
-| `bili_extract` | Metadata, chapters, and bounded transcript (`overview`, `cursor`, `at_time`, `query`) |
-| `bili_comments` | Pinned, `hot`, or `latest` comments with nested replies |
+| `bili_extract` | Video metadata/chapters/transcript (`overview`, `cursor`, `at_time`, `query`), plus auto-routed dynamic/Opus & column article (`cv`) reading |
+| `bili_series` | Multi-part (`?p=1..N`), collection (`ugc_season`), and series directory, cross-P subtitle search, and batch Obsidian `[[wikilink]]` export |
+| `bili_comments` | Pinned, `hot`, or `latest` comments with nested replies (videos, dynamics/Opus, and articles) |
 | `bili_danmaku` | Evenly sampled timestamped on-screen danmaku |
 | `bili_media` | On-demand FFmpeg `peaks` (danmaku-peak contact sheet), `storyboard` (uniform grid), `frames` (JPG), `audio` (`.m4a`), or `clip` (`.mp4`) |
 | `bili_search` | WBI-signed Bilibili video search (`relevance`, `latest`, `views`, `favorites`) |
