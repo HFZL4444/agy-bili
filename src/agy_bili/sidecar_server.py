@@ -26,7 +26,7 @@ from agy_bili import __version__
 from agy_bili.client import BiliClient
 
 _MAX_BODY_BYTES = 512 * 1024
-_ALLOWED_THUMB_SUFFIXES = (".hdslb.com", ".bilibili.com")
+_ALLOWED_THUMB_SUFFIXES = (".hdslb.com", ".bilibili.com", ".biliimg.com")
 
 
 def _default_index_html_path() -> Path:

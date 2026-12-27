@@ -6,19 +6,20 @@
 <title>AGY Bili Reader</title>
 <style>
 :root {
-  --bg: var(--vscode-sideBar-background, #0b0f1a);
-  --surface: var(--vscode-editor-background, #111827);
-  --surface-2: rgba(30, 41, 59, 0.56);
-  --border: rgba(148, 163, 184, 0.16);
-  --border-strong: rgba(148, 163, 184, 0.28);
-  --text: var(--vscode-foreground, #f1f5f9);
-  --muted: var(--vscode-descriptionForeground, #94a3b8);
+  --bg: #0b0f1a;
+  --surface: #121826;
+  --surface-2: #1b2436;
+  --border: rgba(148, 163, 184, 0.22);
+  --border-strong: rgba(148, 163, 184, 0.36);
+  --text: #f8fafc;
+  --text-sub: #cbd5e1;
+  --muted: #94a3b8;
   --pink: #fb7299;
-  --pink-soft: rgba(251, 114, 153, 0.14);
+  --pink-soft: rgba(251, 114, 153, 0.18);
   --cyan: #38bdf8;
-  --cyan-soft: rgba(56, 189, 248, 0.13);
+  --cyan-soft: rgba(56, 189, 248, 0.16);
   --green: #34d399;
-  --green-soft: rgba(52, 211, 153, 0.14);
+  --green-soft: rgba(52, 211, 153, 0.16);
   --amber: #fbbf24;
   --danger: #fb7185;
   --radius: 12px;
@@ -54,14 +55,14 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
   padding: 8px 12px; border-bottom: 1px solid var(--border);
 }
 .tab {
-  border: 1px solid transparent; background: transparent; color: var(--muted);
+  border: 1px solid rgba(148, 163, 184, 0.14); background: rgba(30, 41, 59, 0.38); color: var(--text-sub);
   padding: 7px 6px; border-radius: 9px; font-size: 12px; font-weight: 600;
   cursor: pointer; transition: all 0.15s ease;
 }
-.tab:hover { color: var(--text); background: var(--surface-2); }
+.tab:hover { color: #ffffff; background: var(--surface-2); border-color: var(--border-strong); }
 .tab.active {
-  color: #fff; background: var(--pink-soft);
-  border-color: rgba(251, 114, 153, 0.42);
+  color: #ffffff; background: var(--pink-soft);
+  border-color: rgba(251, 114, 153, 0.58);
 }
 
 .main { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
@@ -78,11 +79,11 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
 }
 .subtabs { display: flex; gap: 6px; flex-wrap: wrap; }
 .pill-btn {
-  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--muted);
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-sub);
   border-radius: 999px; padding: 5px 11px; font-size: 11px; font-weight: 600; cursor: pointer;
 }
-.pill-btn.active { border-color: var(--cyan); color: #bae6fd; background: var(--cyan-soft); }
-.pill-btn:hover { color: var(--text); }
+.pill-btn.active { border-color: var(--cyan); color: #e0f2fe; background: var(--cyan-soft); }
+.pill-btn:hover { color: #ffffff; }
 
 .row { display: flex; gap: 8px; align-items: center; }
 .input {
@@ -125,7 +126,7 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
   font-size: 12px; font-weight: 600; color: var(--text);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
-.feed-meta { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed-meta { font-size: 11px; color: var(--text-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .feed-actions { display: flex; gap: 6px; margin-top: 2px; }
 
 .summary-box {
@@ -295,14 +296,6 @@ let currentInspectData = null;
 let currentCommentTab = 'latest';
 let currentNote = null;
 
-window.addEventListener('message', (ev) => {
-  if (!ev.data || typeof ev.data !== 'object') return;
-  if (ev.data.type === 'theme-change') {
-    const vars = (ev.data.payload && ev.data.payload.cssVariables) || {};
-    Object.keys(vars).forEach((k) => document.documentElement.style.setProperty(k, vars[k]));
-  }
-});
-
 if (BOOT.version) document.getElementById('verTag').textContent = 'v' + BOOT.version;
 
 function toast(msg) {
@@ -393,7 +386,7 @@ function renderVideoCards(items) {
   box.innerHTML = items.map((v) => {
     const bvid = v.bvid || '';
     const title = v.title || bvid;
-    const author = v.author || v.owner || '';
+    const author = v.uploader || v.author || v.owner || '';
     const dur = v.duration || (v.duration_sec ? Math.floor(v.duration_sec / 60) + ':' + String(Math.floor(v.duration_sec % 60)).padStart(2, '0') : '');
     const pic = v.cover || v.pic || '';
     return `

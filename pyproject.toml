@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agy-bili"
-version = "0.4.1"
+version = "0.4.2"
 description = "Transcript-first Bilibili reader plugin & MCP server for Google Antigravity, Claude Code, and Codex with persistent QR login auto-refresh, cursor-paged subtitles, latest comments radar, and on-demand FFmpeg frame/audio extraction."
 readme = "README.md"
 license = "MIT"

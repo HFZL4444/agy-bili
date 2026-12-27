@@ -14,7 +14,8 @@ from agy_bili.sidecar_server import SidecarApp, _is_allowed_origin, _is_allowed_
 
 def test_security_allowlists() -> None:
     assert _is_allowed_thumb_url("https://i0.hdslb.com/bfs/archive/abc.jpg")
-    assert _is_allowed_thumb_url("https://archive.biliimg.com") is False
+    assert _is_allowed_thumb_url("https://archive.biliimg.com/bfs/archive/abc.jpg")
+    assert _is_allowed_thumb_url("https://evil.example.com/a.jpg") is False
     assert _is_allowed_thumb_url("http://127.0.0.1:8080/secret") is False
     assert _is_allowed_thumb_url("file:///etc/passwd") is False
 

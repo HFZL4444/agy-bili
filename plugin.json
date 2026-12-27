@@ -1,7 +1,7 @@
 {
   "name": "agy-bili",
   "displayName": "AGY Bili Reader",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "100% read-only, transcript-first Bilibili plugin, Sidebar UI workbench & MCP server for Antigravity: visual QR login & history panel, danmaku-peak storyboard keyframes, direct-first proxy resilience, official AI summary, hot/latest comment radar, and Obsidian note export.",
   "logo": "assets/logo.svg",
   "author": {

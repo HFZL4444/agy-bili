@@ -45,6 +45,17 @@ def _fmt_unix(ts: int | float | None) -> str:
     return datetime.datetime.fromtimestamp(int(ts)).strftime("%Y-%m-%d %H:%M")
 
 
+def _norm_cover(raw: Any) -> str:
+    url = str(raw or "").strip()
+    if not url:
+        return ""
+    if url.startswith("//"):
+        return "https:" + url
+    if url.startswith("http://"):
+        return "https://" + url[len("http://") :]
+    return url
+
+
 def _select_best_subtitle(
     subtitles: list[dict[str, Any]], *, preferred_lang: str | None = None
 ) -> dict[str, Any] | None:
@@ -990,6 +1001,7 @@ class BiliClient:
                         "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else str(item.get("arcurl") or ""),
                         "title": strip_html_tags(str(item.get("title") or "")),
                         "author": str(item.get("author") or ""),
+                        "cover": _norm_cover(item.get("pic")),
                         "mid": int(item.get("mid") or 0),
                         "pubdate": _fmt_unix(item.get("pubdate")),
                         "duration": str(item.get("duration") or ""),
@@ -1050,6 +1062,7 @@ class BiliClient:
                             "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else "",
                             "title": str(entry.get("title") or ""),
                             "uploader": str(entry.get("author_name") or ""),
+                            "cover": _norm_cover(entry.get("cover")),
                             "duration": format_timestamp(dur),
                             "progress_sec": prog,
                             "progress_text": "finished" if prog < 0 else format_timestamp(prog),
@@ -1086,6 +1099,7 @@ class BiliClient:
                             "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else "",
                             "title": str(v.get("title") or ""),
                             "uploader": str(owner.get("name") or ""),
+                            "cover": _norm_cover(v.get("pic")),
                             "duration": format_timestamp(float(v.get("duration") or 0)),
                             "pubdate": _fmt_unix(v.get("pubdate")),
                             "added_at": _fmt_unix(v.get("add_at")),
@@ -1127,6 +1141,7 @@ class BiliClient:
                             "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else "",
                             "title": str(v.get("title") or ""),
                             "uploader": str(v.get("author") or ""),
+                            "cover": _norm_cover(v.get("pic")),
                             "duration": str(v.get("length") or ""),
                             "pubdate": _fmt_unix(v.get("created")),
                             "views": int(v.get("play") or 0),
@@ -1197,6 +1212,7 @@ class BiliClient:
                             "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else "",
                             "title": str(m.get("title") or ""),
                             "uploader": str(upper.get("name") or ""),
+                            "cover": _norm_cover(m.get("cover")),
                             "duration": format_timestamp(float(m.get("duration") or 0)),
                             "fav_time": _fmt_unix(m.get("fav_time")),
                             "views": int(cnt.get("play") or 0),
