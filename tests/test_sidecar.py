@@ -76,3 +76,11 @@ def test_sidecar_healthz_boot_and_csrf_guard(tmp_path: Path) -> None:
     finally:
         app.close()
         thread.join(timeout=2.0)
+
+
+def test_sidebar_html_matches_backend_field_contracts() -> None:
+    html = (Path(__file__).resolve().parent.parent / "sidecars" / "bili_pane" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    for key in ("d.ffmpeg_ok", "d.wbi_keys_ok", "d.proxy_mode", "d.cached_videos", "v.uploader", "v.duration_text", "v.subtitle_source"):
+        assert key in html, f"Expected canonical backend key {key!r} in sidecar UI"

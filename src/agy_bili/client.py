@@ -56,6 +56,26 @@ def _norm_cover(raw: Any) -> str:
     return url
 
 
+def _find_ffmpeg() -> str | None:
+    """Locate ffmpeg on PATH, with common Windows package-manager fallbacks."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        user_prof = os.environ.get("USERPROFILE", "")
+        candidates = [
+            Path(local_app) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe" if local_app else None,
+            Path(user_prof) / "scoop" / "shims" / "ffmpeg.exe" if user_prof else None,
+            Path(r"C:\ProgramData\chocolatey\bin\ffmpeg.exe"),
+            Path(r"C:\ffmpeg\bin\ffmpeg.exe"),
+        ]
+        for cand in candidates:
+            if cand and cand.is_file():
+                return str(cand)
+    return None
+
+
 def _select_best_subtitle(
     subtitles: list[dict[str, Any]], *, preferred_lang: str | None = None
 ) -> dict[str, Any] | None:
@@ -641,7 +661,7 @@ class BiliClient:
         page: int | None = None,
     ) -> dict[str, Any]:
         """Extract on-demand keyframes, storyboard grids, lightweight audio (.m4a), or short clips (.mp4)."""
-        ffmpeg_bin = shutil.which("ffmpeg")
+        ffmpeg_bin = _find_ffmpeg()
         if not ffmpeg_bin:
             raise RuntimeError(
                 "FFmpeg was not found on PATH. Install FFmpeg to use frame/audio/clip extraction."
@@ -1313,7 +1333,7 @@ class BiliClient:
     async def doctor(self) -> dict[str, Any]:
         """Run end-to-end health check of auth, WBI reachability, FFmpeg, and local storage."""
         status = await self.auth.get_status(verify_remote=True)
-        ffmpeg_path = shutil.which("ffmpeg")
+        ffmpeg_path = _find_ffmpeg()
         wbi_ok = False
         wbi_err = ""
         try:

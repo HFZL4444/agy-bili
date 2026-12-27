@@ -361,14 +361,19 @@ async function refreshStatus() {
       pill.className = 'status-pill warn';
       pill.textContent = '未登录 · 点此扫码';
     }
-    const proxy = d.proxy || {};
+    const proxyMode = d.proxy_mode || (d.proxy && d.proxy.mode) || 'direct';
+    const ffmpegOk = Boolean(d.ffmpeg_ok ?? d.ffmpeg_available);
+    const wbiOk = Boolean(d.wbi_keys_ok ?? d.wbi_reachable);
+    const cachedCount = Number(d.cached_videos ?? d.cache_files ?? 0);
+    const mediaCount = Number(d.media_files ?? 0);
+    const mediaMb = d.media_mb != null ? (' · ' + d.media_mb + ' MB') : '';
     grid.innerHTML = `
-      <div class="kv"><div class="kv-k">登录状态</div><div class="kv-v">${auth.logged_in ? '有效 (' + esc(auth.uname || auth.mid) + ')' : '匿名模式'}</div></div>
-      <div class="kv"><div class="kv-k">自动续期凭证</div><div class="kv-v">${auth.has_refresh_token ? '已就绪 (RSA-OAEP)' : '未获取'}</div></div>
-      <div class="kv"><div class="kv-k">代理策略</div><div class="kv-v">${esc(proxy.mode || 'direct')}</div></div>
-      <div class="kv"><div class="kv-k">FFmpeg</div><div class="kv-v">${d.ffmpeg_available ? '可用' : '未安装'}</div></div>
-      <div class="kv"><div class="kv-k">WBI签名</div><div class="kv-v">${d.wbi_reachable ? '连通正常' : '异常'}</div></div>
-      <div class="kv"><div class="kv-k">本地缓存</div><div class="kv-v">${(d.cache_files || 0)} 条缓存 / ${(d.media_files || 0)} 媒体</div></div>
+      <div class="kv"><div class="kv-k">登录状态</div><div class="kv-v" style="color:${auth.logged_in ? 'var(--green)' : 'var(--amber)'};">${auth.logged_in ? '有效 (' + esc(auth.uname || auth.mid) + ')' : '匿名模式'}</div></div>
+      <div class="kv"><div class="kv-k">自动续期凭证</div><div class="kv-v" style="color:${auth.has_refresh_token ? 'var(--green)' : 'var(--muted)'};">${auth.has_refresh_token ? '已就绪 (RSA-OAEP)' : '未获取'}</div></div>
+      <div class="kv"><div class="kv-k">代理策略</div><div class="kv-v" style="color:var(--cyan);">${esc(proxyMode)}${d.proxy_url ? ' (' + esc(d.proxy_url) + ')' : ''}</div></div>
+      <div class="kv"><div class="kv-k">FFmpeg</div><div class="kv-v" style="color:${ffmpegOk ? 'var(--green)' : 'var(--amber)'};" title="${esc(d.ffmpeg_path || '')}">${ffmpegOk ? '可用 (已就绪)' : '未安装（仅影响抽帧/音频）'}</div></div>
+      <div class="kv"><div class="kv-k">WBI签名</div><div class="kv-v" style="color:${wbiOk ? 'var(--green)' : 'var(--danger)'};" title="${esc(d.wbi_error || '')}">${wbiOk ? '连通正常' : ('异常' + (d.wbi_error ? ' · ' + esc(d.wbi_error) : ''))}</div></div>
+      <div class="kv"><div class="kv-k">本地缓存</div><div class="kv-v">${cachedCount} 条视频 / ${mediaCount} 媒体${esc(mediaMb)}</div></div>
     `;
   } catch (err) {
     pill.className = 'status-pill warn';
@@ -482,20 +487,26 @@ function renderInspect() {
   if (!d) return;
   const v = d.video || {};
   const bvid = v.bvid || '';
+  const uploader = v.uploader || v.author || '';
+  const durText = v.duration_text || v.duration || '';
+  const subSrc = v.subtitle_source && v.subtitle_source !== 'none' ? v.subtitle_source : '';
   const aiSum = v.ai_summary || {};
-  const summaryText = aiSum.summary || (aiSum.outline && aiSum.outline.length ? aiSum.outline.map(o => '• ' + o.title).join('\n') : '');
+  const outlineLines = Array.isArray(aiSum.outline)
+    ? aiSum.outline.map(o => '• [' + (o.time || '00:00') + '] ' + (o.title || '')).join('\n')
+    : '';
+  const summaryText = [aiSum.summary || '', outlineLines].filter(Boolean).join('\n');
   const chapters = v.chapters || [];
   const box = document.getElementById('inspectContainer');
   box.innerHTML = `
     <div class="card">
       <div style="font-size:14px;font-weight:700;">${esc(v.title || bvid)}</div>
-      <div class="muted">${esc(v.author || '')} · ${esc(bvid)} · 时长 ${esc(v.duration || '')} · 字幕 ${v.has_subtitles ? '已获取' : '无字幕'}</div>
+      <div class="muted" style="color:var(--text-sub);">${esc(uploader)} · ${esc(bvid)} · 时长 ${esc(durText)} · 字幕 ${subSrc ? esc(subSrc) : '无字幕'}</div>
       <div class="row" style="flex-wrap:wrap;">
         <button class="btn primary sm" onclick="copyPrompt('${esc(bvid)}', ${JSON.stringify(v.title || bvid).replace(/"/g, '&quot;')})">复制AI总结指令</button>
         <button class="btn green sm" onclick="switchTab('note'); runExportNote();">一键导Obsidian笔记</button>
       </div>
       ${summaryText ? `<div class="summary-box"><strong>B站官方AI摘要</strong>\n${esc(summaryText)}</div>` : ''}
-      ${chapters.length ? `<div class="chapters">${chapters.map(c => `<span class="chap-pill mono">${esc(c.start || '')} ${esc(c.title || '')}</span>`).join('')}</div>` : ''}
+      ${chapters.length ? `<div class="chapters">${chapters.map(c => `<span class="chap-pill mono">${esc(c.time || c.start || '')} ${esc(c.title || '')}</span>`).join('')}</div>` : ''}
     </div>
     <div class="card">
       <div class="card-title">
