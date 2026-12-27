@@ -201,11 +201,11 @@ async def bili_list(
     limit: int = 15,
     page: int = 1,
 ) -> str:
-    """Read-only feed reader for Watch Later ("toview"), Favorites ("fav"), or an UP's uploads ("user").
+    """Read-only feed reader for Watch History ("history"), Watch Later ("toview"), Favorites ("fav"), or UP uploads ("user").
 
     Args:
-        source: "toview" (logged-in Watch Later backlog), "fav" (omit `target` to list your favorite folders,
-            or pass a folder `media_id` / favlist URL to list videos in it), or "user" (pass UP UID or space URL).
+        source: "history" (recently watched videos), "toview" (Watch Later backlog), "fav" (omit `target` to list
+            your favorite folders, or pass a folder `media_id` / favlist URL), or "user" (pass UP UID or space URL).
         target: Required for source="user" (UID or space URL); optional media_id for source="fav".
         sort: For source="user", one of "latest" (pubdate), "views" (click), or "favorites" (stow).
         limit: Max videos to return (1-30).

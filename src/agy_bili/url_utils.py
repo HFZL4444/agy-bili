@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from agy_bili.auth import DEFAULT_HEADERS
+from agy_bili.auth import make_httpx_client
 
 _URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"'\]）)】]+")
 _BV_RE = re.compile(r"(BV[0-9A-Za-z]{10})")
@@ -151,11 +151,7 @@ async def resolve_video_target(
 
     if extracted.startswith(("http://", "https://")):
         own_client = client is None
-        http = (
-            httpx.AsyncClient(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=15.0)
-            if own_client
-            else client
-        )
+        http = make_httpx_client(timeout=15.0) if own_client else client
         try:
             resp = await http.get(extracted)
             final_url = str(resp.url)

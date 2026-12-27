@@ -47,6 +47,41 @@ def get_data_dir() -> Path:
     return base
 
 
+def get_proxy_settings() -> dict[str, Any]:
+    """Resolve Bilibili HTTP proxy policy.
+
+    Defaults to `direct` (`trust_env=False`) so overseas system proxies (e.g. Clash/VPN
+    nodes) do not trigger Bilibili `-352`/`-412` rate-limit checks.
+    Override with `AGY_BILI_PROXY=system` or an explicit URL like `http://127.0.0.1:7897`.
+    """
+    raw = (os.environ.get("AGY_BILI_PROXY") or "direct").strip()
+    lower = raw.lower()
+    if lower in ("", "direct", "none", "off", "0"):
+        return {"mode": "direct", "trust_env": False, "proxy": None}
+    if lower in ("system", "env", "auto"):
+        return {"mode": "system", "trust_env": True, "proxy": None}
+    return {"mode": "custom", "trust_env": False, "proxy": raw}
+
+
+def make_httpx_client(
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 20.0,
+    follow_redirects: bool = True,
+) -> httpx.AsyncClient:
+    """Create an httpx.AsyncClient honoring `AGY_BILI_PROXY` (direct-first by default)."""
+    cfg = get_proxy_settings()
+    kwargs: dict[str, Any] = {
+        "headers": headers if headers is not None else dict(DEFAULT_HEADERS),
+        "timeout": timeout,
+        "follow_redirects": follow_redirects,
+        "trust_env": cfg["trust_env"],
+    }
+    if cfg["proxy"]:
+        kwargs["proxy"] = cfg["proxy"]
+    return httpx.AsyncClient(**kwargs)
+
+
 def compute_correspond_path(timestamp_ms: int | None = None) -> str:
     """Compute Bilibili's RSA-OAEP-SHA256 CorrespondPath for cookie refresh."""
     ts = int(time.time() * 1000) if timestamp_ms is None else int(timestamp_ms)
@@ -126,7 +161,7 @@ class AuthManager:
             return cached
         cookies: dict[str, str] = {}
         try:
-            async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=10.0) as client:
+            async with make_httpx_client(timeout=10.0) as client:
                 spi = await client.get("https://api.bilibili.com/x/frontend/finger/spi")
                 spi_data = spi.json().get("data") or {}
                 if spi_data.get("b_3"):
@@ -191,7 +226,7 @@ class AuthManager:
         headers = dict(DEFAULT_HEADERS)
         if merged:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in merged.items() if v)
-        return httpx.AsyncClient(
+        return make_httpx_client(
             headers=headers,
             follow_redirects=True,
             timeout=timeout,
@@ -199,7 +234,7 @@ class AuthManager:
 
     async def start_qr_login(self) -> dict[str, Any]:
         """Request a Bilibili Web QR code and save PNG + ASCII representation locally."""
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=15.0) as client:
+        async with make_httpx_client(timeout=15.0) as client:
             resp = await client.get(
                 "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
             )
@@ -272,7 +307,7 @@ class AuthManager:
                 "message": "No pending QR session found. Call bili_login(action='start') first.",
             }
 
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=15.0) as client:
+        async with make_httpx_client(timeout=15.0) as client:
             resp = await client.get(
                 "https://passport.bilibili.com/x/passport-login/web/qrcode/poll",
                 params={"qrcode_key": key},

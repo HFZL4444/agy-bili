@@ -1,26 +1,37 @@
 # agy-bili
 
-**Transcript-First Bilibili Video Reader Plugin & MCP Server for Google Antigravity, Claude Code, and Codex**
+**100% Read-Only, Transcript-First Bilibili Reader Plugin & MCP Server for Google Antigravity, Claude Code, and Codex**
+
+[![CI](https://github.com/HFZL4444/agy-bili/actions/workflows/ci.yml/badge.svg)](https://github.com/HFZL4444/agy-bili/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/HFZL4444/agy-bili)](https://github.com/HFZL4444/agy-bili/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 English | [简体中文](README.zh-CN.md)
 
-Sending a `b23.tv` or `bilibili.com` link to an AI coding agent normally hits two walls: logged-out browser players cap playback at 30 seconds and lock recent comments behind a login modal, while feeding raw video frames burns huge multimodal token quotas.
+![agy-bili Transcript-First Pipeline](docs/architecture.svg)
 
-`agy-bili` solves both problems with a **Transcript First, On-Demand Vision** architecture inspired by `dsh-bilibili`, built natively for **Google Antigravity** (and standard MCP clients) in Python:
+Sending a `b23.tv` or `bilibili.com` link to an AI coding agent normally hits three walls: logged-out browser players cap playback at 30 seconds and hide recent comments, overseas VPN proxies trigger Bilibili `-352` / `-412` rate limits, and feeding raw video burns huge multimodal token quotas.
 
+`agy-bili` solves all three with a **Transcript First, On-Demand Vision** architecture inspired by `dsh-bilibili`, built natively for **Google Antigravity** (and standard MCP clients) in Python:
+
+- **Direct-First Proxy Resilience**: Connects directly to Bilibili endpoints (`trust_env=False`) and strips proxy env vars from FFmpeg stream fetches by default so keeping Clash/VPN on for AI models won't trigger Bilibili overseas-IP throttling. Override anytime with `AGY_BILI_PROXY=system` or `AGY_BILI_PROXY=http://127.0.0.1:7897`.
 - **Scan Once, Stay Signed In**: Local Bilibili Web QR login stores `SESSDATA`, `bili_jct`, and `refresh_token` (`ac_time_value`) locally in `~/.agy-bili/login-state.json` and automatically performs RSA-OAEP-SHA256 `cookie/refresh` rotation before cookies expire—no F12 cookie hunting and no repeated scans.
-- **Cursor-Paged Subtitles & Chapters (`bili_extract`)**: Resolves `b23.tv` short links, mobile share text, `BV`/`av` IDs, and `?p=2` multi-part videos; fetches WBI-signed chapters and CC/AI subtitles with `overview`, `cursor` paging, `at_time` windows, and `query` keyword search.
-- **Hot & Latest Comments Radar (`bili_comments`)**: Fetches pinned comments, top hot comments, and **latest chronological comments + nested replies** so your agent catches real-world feedback like "this tutorial stopped working last week".
-- **On-Demand FFmpeg Keyframes, Storyboard Grids, Audio & Clips (`bili_media`)**:
-  - `mode="storyboard"`: Captures 6 evenly spaced frames via HTTP Range-Seek, stamps `MM:SS` labels, and stitches them into **one low-token contact-sheet JPG** so an agent can visually scan a whole video in a single image call.
-  - `mode="frames"`: HTTP Range-Seeks directly to exact timestamps (e.g. `["03:20", "08:45"]`) without downloading the entire video, saving crisp JPGs for native inspection.
+- **Official AI Summary + Cursor-Paged Subtitles (`bili_extract`)**: Resolves `b23.tv` short links, mobile share text, `BV`/`av` IDs, and `?p=2` multi-part videos; returns Bilibili's official WBI-signed AI outline (`ai_summary`), chapters, and CC/AI subtitles with `overview`, `cursor` paging, `at_time` windows, `lang` selection, and `query` keyword search.
+- **Hot & Latest Comments Radar (`bili_comments`)**: Multi-page pagination up to 50 comments across pinned, `hot` (with automatic sub-reply hydration), and **`latest` chronological comments** so your agent catches real-world feedback like "this tutorial stopped working last week".
+- **On-Demand FFmpeg Storyboard Grids, Keyframes, Audio & Clips (`bili_media`)**:
+  - `mode="storyboard"`: Captures 6 evenly spaced frames via HTTP Range-Seek, stamps `MM:SS` labels, and stitches them into **one compact ~130 KB contact-sheet JPG** so an agent can visually scan a whole video in a single image call.
+  - `mode="frames"`: HTTP Range-Seeks directly to exact timestamps (e.g. `["03:20", "08:45"]`) without downloading the entire video.
   - `mode="audio"`: Extracts a lightweight `.m4a` track when a video has no subtitles—Antigravity's native `read_file` can listen directly without installing local Whisper.
   - `mode="clip"`: Extracts a short segment (`<= 120s`) for native video viewing.
-- **Read-Only Discovery & Backlog Triage (`bili_search`, `bili_list`, `agy-bili note`)**:
-  - Search Bilibili videos by keyword (`relevance` / `latest` / `views` / `favorites`) via WBI-signed API.
-  - Browse your **Watch Later (`toview`)** backlog, **Favorites (`fav`)** folders, or any **UP uploader's (`user`)** recent videos.
-  - Export Obsidian/Notion-ready Markdown notes (`agy-bili note <url> -o paper_note.md`) with YAML frontmatter, chapters, full timestamped transcript, and hot/latest comments.
-- **100% Read-Only & Ultra-Light Plugin Footprint**: Zero write/bot actions (no auto-liking, commenting, or farming). Ships `plugin.json`, `mcp_config.json`, `skills/agy-bili/SKILL.md`, and a sub-500-byte routing rule (`rules/AGENTS.md`).
+- **Read-Only Discovery & Zero-Copy History (`bili_search`, `bili_list`, `agy-bili note`)**:
+  - Search Bilibili videos by keyword (`relevance` / `latest` / `views` / `favorites`).
+  - Pull your **Watch History (`history`)** ("summarize the video I just watched on Bilibili!"), **Watch Later (`toview`)**, **Favorites (`fav`)**, or any **UP uploader's (`user`)** recent uploads.
+  - Export Obsidian/Notion-ready Markdown notes (`agy-bili note <url> -o note.md`) with YAML frontmatter, official AI summary, chapters, timestamped subtitles, and comments.
+- **Zero-Friction Auto-Bootstrap & 100% Read-Only**: Ships an auto-bootstrapping MCP launcher (`scripts/run_mcp.py`) so even direct `git clone` or AGY Market GitHub installs bootstrap their isolated `.venv` automatically on first run. Zero write/bot actions, sub-500-byte `rules/AGENTS.md`.
+
+### Live Storyboard Contact-Sheet Preview (`bili_media(mode="storyboard", count=6)`)
+
+![6-Frame Timestamped Storyboard Demo](docs/storyboard-demo.jpg)
 
 ## Quick Install (Google Antigravity)
 
@@ -83,7 +94,7 @@ Add to your MCP config:
 | `bili_danmaku` | Evenly sampled timestamped on-screen danmaku |
 | `bili_media` | On-demand FFmpeg `frames` (JPG), `storyboard` (contact sheet), `audio` (`.m4a`), or `clip` (`.mp4`) |
 | `bili_search` | WBI-signed Bilibili video search (`relevance`, `latest`, `views`, `favorites`) |
-| `bili_list` | Read-only Watch Later (`toview`), Favorites (`fav`), and UP uploads (`user`) feeds |
+| `bili_list` | Read-only Watch History (`history`), Watch Later (`toview`), Favorites (`fav`), and UP uploads (`user`) |
 | `bili_doctor` | Verify login validity, WBI signing reachability, FFmpeg, and local cache |
 
 ## Privacy & Compliance

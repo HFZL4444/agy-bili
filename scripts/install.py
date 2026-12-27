@@ -21,6 +21,7 @@ COPY_ITEMS = [
     "assets",
     "skills",
     "rules",
+    "scripts",
     "src",
 ]
 

@@ -187,7 +187,7 @@ def search_cmd(
 
 @app.command("list")
 def list_cmd(
-    source: Annotated[str, typer.Argument(help="toview (Watch Later), fav (Favorites), or user (UP uploads).")] = "toview",
+    source: Annotated[str, typer.Argument(help="history (Watch History), toview (Watch Later), fav (Favorites), or user (UP uploads).")] = "toview",
     target: Annotated[str | None, typer.Option("--target", "-t", help="UP UID / space URL (for user) or folder media_id (for fav).")] = None,
     sort: Annotated[str, typer.Option("--sort", "-s", help="latest, views, or favorites (for user).")] = "latest",
     limit: Annotated[int, typer.Option("--limit", "-n", help="Max videos (1-30).")] = 15,

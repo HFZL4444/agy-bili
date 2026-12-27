@@ -6,6 +6,7 @@ import asyncio
 import datetime
 import json
 import math
+import os
 import shutil
 import subprocess
 import time
@@ -16,7 +17,12 @@ from typing import Any
 import httpx
 from PIL import Image, ImageDraw
 
-from agy_bili.auth import DEFAULT_USER_AGENT, AuthManager, get_data_dir
+from agy_bili.auth import (
+    DEFAULT_USER_AGENT,
+    AuthManager,
+    get_data_dir,
+    get_proxy_settings,
+)
 from agy_bili.transcript import SubtitleCue, slice_transcript
 from agy_bili.url_utils import (
     format_timestamp,
@@ -261,6 +267,41 @@ class BiliClient:
             except Exception as exc:
                 subtitle_note = f"Subtitle fetch warning: {exc}"
 
+            # Fetch official Bilibili AI summary/outline when available (fail-safe)
+            ai_summary: dict[str, Any] | None = None
+            try:
+                owner_mid = int((v.get("owner") or {}).get("mid") or 0)
+                ai_res = await self._wbi_get(
+                    client,
+                    "https://api.bilibili.com/x/web-interface/view/conclusion/get",
+                    {"bvid": bvid, "cid": cid, "up_mid": owner_mid},
+                )
+                ai_data = ai_res.get("data") or {}
+                if ai_res.get("code") == 0 and ai_data.get("code") == 0:
+                    mr = ai_data.get("model_result") or {}
+                    summary_text = str(mr.get("summary") or "").strip()
+                    outlines: list[dict[str, Any]] = []
+                    for sec_item in mr.get("outline") or []:
+                        pts = [
+                            {
+                                "time": format_timestamp(float(pt.get("timestamp") or 0)),
+                                "content": str(pt.get("content") or "").strip(),
+                            }
+                            for pt in (sec_item.get("part_outline") or [])
+                            if str(pt.get("content") or "").strip()
+                        ]
+                        outlines.append(
+                            {
+                                "title": str(sec_item.get("title") or "").strip(),
+                                "time": format_timestamp(float(sec_item.get("timestamp") or 0)),
+                                "points": pts,
+                            }
+                        )
+                    if summary_text or outlines:
+                        ai_summary = {"summary": summary_text, "outline": outlines}
+            except Exception:
+                ai_summary = None
+
             raw_desc = str(v.get("desc") or "").strip()
             if len(raw_desc) > _MAX_DESC_CHARS:
                 raw_desc = raw_desc[:_MAX_DESC_CHARS] + "...(truncated)"
@@ -300,6 +341,7 @@ class BiliClient:
                     "danmaku": int(stat.get("danmaku") or 0),
                 },
                 "chapters": chapters,
+                "ai_summary": ai_summary,
                 "subtitle_source": subtitle_source,
                 "subtitle_tracks": subtitle_tracks,
                 "subtitle_note": subtitle_note,
@@ -621,6 +663,16 @@ class BiliClient:
         out_dir = self.media_dir / f"{bvid}_p{bundle['part']}"
         out_dir.mkdir(parents=True, exist_ok=True)
 
+        # Honor direct-first proxy policy for FFmpeg HTTP stream fetches too
+        proxy_cfg = get_proxy_settings()
+        ff_env = dict(os.environ)
+        if proxy_cfg["mode"] == "direct":
+            for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+                ff_env.pop(k, None)
+        elif proxy_cfg["proxy"]:
+            ff_env["http_proxy"] = str(proxy_cfg["proxy"])
+            ff_env["https_proxy"] = str(proxy_cfg["proxy"])
+
         if mode == "frames":
             if not video_url:
                 raise RuntimeError("No playable video stream returned by Bilibili playurl API.")
@@ -648,7 +700,7 @@ class BiliClient:
                     "3",
                     str(out_jpg),
                 ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45, env=ff_env)
                 if proc.returncode != 0 or not out_jpg.is_file():
                     raise RuntimeError(f"FFmpeg frame capture failed at {sec}s: {proc.stderr.strip()}")
                 frames.append(
@@ -680,7 +732,7 @@ class BiliClient:
             if start_time is not None and duration_sec > 0:
                 cmd += ["-t", f"{min(duration_sec, 600.0):.2f}"]
             cmd += ["-vn", "-c:a", "aac", "-b:a", "64k", str(out_m4a)]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=ff_env)
             if proc.returncode != 0 or not out_m4a.is_file():
                 raise RuntimeError(f"FFmpeg audio extraction failed: {proc.stderr.strip()}")
             return {
@@ -743,7 +795,7 @@ class BiliClient:
                 "+faststart",
                 str(out_mp4),
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=ff_env)
             if proc.returncode != 0 or not out_mp4.is_file():
                 raise RuntimeError(f"FFmpeg clip extraction failed: {proc.stderr.strip()}")
             return {
@@ -797,7 +849,7 @@ class BiliClient:
                     "4",
                     str(tile_jpg),
                 ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45, env=ff_env)
                 if proc.returncode == 0 and tile_jpg.is_file():
                     tile_paths.append((sec, tile_jpg))
 
@@ -943,6 +995,44 @@ class BiliClient:
         state, _ = await self.auth.ensure_fresh_session()
 
         async with await self._build_authed_client(state, timeout=20.0) as client:
+            if src == "history":
+                if not state.is_logged_in:
+                    raise RuntimeError("Watch History requires QR login. Run bili_login(action='start').")
+                resp = await client.get(
+                    "https://api.bilibili.com/x/web-interface/history/cursor",
+                    params={"ps": min(limit, 30), "type": "archive"},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                if payload.get("code") != 0:
+                    raise RuntimeError(
+                        f"Bilibili history API error (code={payload.get('code')}): {payload.get('message')}"
+                    )
+                raw_list = (payload.get("data") or {}).get("list") or []
+                items = []
+                for entry in raw_list[:limit]:
+                    h = entry.get("history") or {}
+                    bvid = str(h.get("bvid") or "")
+                    prog = int(entry.get("progress") or 0)
+                    dur = int(entry.get("duration") or 0)
+                    items.append(
+                        {
+                            "bvid": bvid,
+                            "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else "",
+                            "title": str(entry.get("title") or ""),
+                            "uploader": str(entry.get("author_name") or ""),
+                            "duration": format_timestamp(dur),
+                            "progress_sec": prog,
+                            "progress_text": "finished" if prog < 0 else format_timestamp(prog),
+                            "watched_at": _fmt_unix(entry.get("view_at")),
+                        }
+                    )
+                return {
+                    "source": "history",
+                    "returned_count": len(items),
+                    "videos": items,
+                }
+
             if src == "toview":
                 if not state.is_logged_in:
                     raise RuntimeError("Watch Later (toview) requires QR login. Run bili_login(action='start').")
@@ -1093,7 +1183,9 @@ class BiliClient:
                     "videos": items,
                 }
 
-        raise ValueError(f"Unsupported list source: {source!r}. Use 'toview', 'fav', or 'user'.")
+        raise ValueError(
+            f"Unsupported list source: {source!r}. Use 'history', 'toview', 'fav', or 'user'."
+        )
 
     async def export_markdown_note(
         self,
@@ -1126,6 +1218,17 @@ class BiliClient:
 
         if bundle.get("desc"):
             lines += ["## 视频简介", "", bundle["desc"], ""]
+
+        if bundle.get("ai_summary"):
+            ai_sum = bundle["ai_summary"]
+            lines += ["## B 站官方 AI 摘要", ""]
+            if ai_sum.get("summary"):
+                lines += [ai_sum["summary"], ""]
+            for sec_item in ai_sum.get("outline") or []:
+                lines.append(f"### `{sec_item['time']}` {sec_item['title']}")
+                for pt in sec_item.get("points") or []:
+                    lines.append(f"- `{pt['time']}` {pt['content']}")
+                lines.append("")
 
         if bundle.get("chapters"):
             lines += ["## 章节导航", ""]
@@ -1178,8 +1281,11 @@ class BiliClient:
         cache_files = list(self.cache_dir.glob("*.json"))
         media_files = [p for p in self.media_dir.rglob("*") if p.is_file()]
         media_bytes = sum(p.stat().st_size for p in media_files)
+        proxy_cfg = get_proxy_settings()
         return {
             "data_dir": str(self.data_dir),
+            "proxy_mode": proxy_cfg["mode"],
+            "proxy_url": proxy_cfg["proxy"] or "",
             "auth": status,
             "wbi_keys_ok": wbi_ok,
             "wbi_error": wbi_err,

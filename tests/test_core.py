@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from agy_bili.auth import AuthManager, LoginState, compute_correspond_path
+from agy_bili.auth import AuthManager, LoginState, compute_correspond_path, get_proxy_settings
 from agy_bili.client import BiliClient, _select_best_subtitle
 from agy_bili.mcp_server import mcp
 from agy_bili.transcript import SubtitleCue, slice_transcript
@@ -153,5 +153,21 @@ def test_search_and_feed_url_helpers() -> None:
     assert parse_mid("https://space.bilibili.com/260538746/video") == 260538746
     assert parse_media_id("314923773") == 314923773
     assert parse_media_id("https://space.bilibili.com/123/favlist?fid=314923773&ftype=create") == 314923773
+
+
+def test_proxy_policy_modes(monkeypatch) -> None:
+    monkeypatch.delenv("AGY_BILI_PROXY", raising=False)
+    assert get_proxy_settings() == {"mode": "direct", "trust_env": False, "proxy": None}
+
+    monkeypatch.setenv("AGY_BILI_PROXY", "system")
+    assert get_proxy_settings() == {"mode": "system", "trust_env": True, "proxy": None}
+
+    monkeypatch.setenv("AGY_BILI_PROXY", "http://127.0.0.1:7897")
+    assert get_proxy_settings() == {
+        "mode": "custom",
+        "trust_env": False,
+        "proxy": "http://127.0.0.1:7897",
+    }
+
 
 

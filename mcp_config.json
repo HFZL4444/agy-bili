@@ -2,7 +2,7 @@
   "mcpServers": {
     "agy-bili": {
       "command": "python",
-      "args": ["-m", "agy_bili.mcp_server"]
+      "args": ["${PLUGIN_ROOT}/scripts/run_mcp.py"]
     }
   }
 }

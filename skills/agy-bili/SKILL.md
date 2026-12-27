@@ -30,7 +30,7 @@ Follow this layered reading workflow to maximize accuracy while saving 90%+ mult
 
 ## 5. Discovery & Feeds (`bili_search`, `bili_list`)
 - Use `bili_search(keyword=..., sort="latest"|"views"|"relevance")` when the user asks you to find tutorials, reviews, or discussions on Bilibili, then drill into top hits with `bili_extract` + `bili_comments(sort="latest")`.
-- Use `bili_list(source="toview")` to triage the user's Watch Later backlog, `bili_list(source="fav")` to browse Favorite folders (pass `target=<media_id>` for videos inside a folder), or `bili_list(source="user", target=<uid_or_space_url>)` for an UP's recent uploads.
+- Use `bili_list(source="history")` to find videos the user just watched on Bilibili without needing them to paste a link, `bili_list(source="toview")` to triage Watch Later, `bili_list(source="fav")` to browse Favorite folders (pass `target=<media_id>` for videos inside a folder), or `bili_list(source="user", target=<uid_or_space_url>)` for an UP's recent uploads.
 
 ## 6. Diagnostics
 - If any call fails unexpectedly, run `bili_doctor()` to check login status, WBI signing reachability, and FFmpeg availability.
