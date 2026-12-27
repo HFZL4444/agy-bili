@@ -1,0 +1,174 @@
+"""Command-line interface for agy-bili."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+from typing import Annotated
+
+import typer
+
+from agy_bili import __version__
+from agy_bili.client import BiliClient
+from agy_bili.mcp_server import run as run_mcp
+
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+app = typer.Typer(
+    name="agy-bili",
+    help="agy-bili: Transcript-first Bilibili reader CLI & Antigravity MCP plugin.",
+    add_completion=False,
+    no_args_is_help=True,
+)
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"agy-bili v{__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool | None,
+        typer.Option("--version", "-V", callback=_version_callback, is_eager=True, help="Show version."),
+    ] = None,
+) -> None:
+    """agy-bili CLI entrypoint."""
+
+
+@app.command("login")
+def login_cmd(
+    open_image: Annotated[bool, typer.Option("--open/--no-open", help="Open the QR PNG automatically.")] = True,
+    timeout_sec: Annotated[int, typer.Option("--timeout", help="Max seconds to wait for phone scan.")] = 180,
+) -> None:
+    """Sign in once via Bilibili mobile QR scan (saves persistent local session with auto-refresh)."""
+    client = BiliClient()
+
+    async def _flow() -> None:
+        started = await client.auth.start_qr_login()
+        typer.echo(started["qr_ascii"])
+        qr_path = started["qr_image_path"]
+        typer.secho(f"\nQR image saved to: {qr_path}", fg=typer.colors.CYAN)
+        typer.echo("Scan with the Bilibili mobile app and tap Confirm...")
+
+        if open_image and sys.platform == "win32":
+            try:
+                os.startfile(qr_path)  # type: ignore[attr-defined]
+            except OSError:
+                pass
+
+        deadline = time.time() + timeout_sec
+        last_status = ""
+        while time.time() < deadline:
+            res = await client.auth.poll_qr_login(qrcode_key=started["qrcode_key"])
+            st = res.get("status", "")
+            if st != last_status:
+                typer.echo(f"  [{st}] {res.get('message', '')}")
+                last_status = st
+            if st == "logged_in":
+                typer.secho(
+                    f"Signed in as {res.get('uname') or res.get('mid')} "
+                    f"(auto-refresh token: {res.get('has_refresh_token')}).",
+                    fg=typer.colors.GREEN,
+                )
+                return
+            if st in ("expired", "error"):
+                raise typer.Exit(code=1)
+            await asyncio.sleep(2.0)
+
+        typer.secho("Login timed out before confirmation.", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    asyncio.run(_flow())
+
+
+@app.command("status")
+def status_cmd() -> None:
+    """Show local login status and verify remote session validity."""
+    client = BiliClient()
+    res = asyncio.run(client.auth.get_status(verify_remote=True))
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("logout")
+def logout_cmd() -> None:
+    """Remove local Bilibili session credentials."""
+    client = BiliClient()
+    res = client.auth.logout()
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("extract")
+def extract_cmd(
+    url: Annotated[str, typer.Argument(help="Bilibili video URL, b23.tv link, or BV ID.")],
+    page: Annotated[int | None, typer.Option("--page", "-p", help="Part number (1-based).")] = None,
+    overview: Annotated[bool, typer.Option("--overview", help="Sample an overview of long subtitles.")] = False,
+    cursor: Annotated[int, typer.Option("--cursor", help="Starting cue cursor for paging.")] = 0,
+    at_time: Annotated[str | None, typer.Option("--at", help="Center timestamp (seconds or MM:SS).")] = None,
+    query: Annotated[str | None, typer.Option("--query", "-q", help="Search keyword in transcript.")] = None,
+) -> None:
+    """Extract metadata, chapters, and bounded subtitle transcript."""
+    client = BiliClient()
+    res = asyncio.run(
+        client.extract_video(
+            url, page=page, overview=overview, cursor=cursor, at_time=at_time, query=query
+        )
+    )
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("comments")
+def comments_cmd(
+    url: Annotated[str, typer.Argument(help="Bilibili video URL, b23.tv link, or BV ID.")],
+    sort: Annotated[str, typer.Option("--sort", "-s", help="hot or latest.")] = "hot",
+    limit: Annotated[int, typer.Option("--limit", "-n", help="Max comments (1-50).")] = 20,
+) -> None:
+    """Fetch pinned, hot, or latest comments and nested replies."""
+    client = BiliClient()
+    res = asyncio.run(client.fetch_comments(url, sort=sort, limit=limit))
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("media")
+def media_cmd(
+    url: Annotated[str, typer.Argument(help="Bilibili video URL, b23.tv link, or BV ID.")],
+    mode: Annotated[str, typer.Option("--mode", "-m", help="frames, audio, or clip.")] = "frames",
+    at: Annotated[list[str] | None, typer.Option("--at", help="Timestamp(s) for frames or start time.")] = None,
+    duration: Annotated[float, typer.Option("--duration", "-d", help="Segment length in seconds.")] = 30.0,
+    page: Annotated[int | None, typer.Option("--page", "-p", help="Part number (1-based).")] = None,
+) -> None:
+    """Extract keyframes, lightweight audio (.m4a), or short clips (.mp4) via FFmpeg."""
+    client = BiliClient()
+    start_t = at[0] if at else None
+    res = asyncio.run(
+        client.extract_media(
+            url,
+            mode=mode,
+            timestamps=at,
+            start_time=start_t,
+            duration_sec=duration,
+            page=page,
+        )
+    )
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("doctor")
+def doctor_cmd() -> None:
+    """Run health checks on login state, WBI keys, FFmpeg, and cache."""
+    client = BiliClient()
+    res = asyncio.run(client.doctor())
+    typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("mcp")
+def mcp_cmd() -> None:
+    """Start the FastMCP stdio server."""
+    run_mcp()

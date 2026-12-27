@@ -1,0 +1,18 @@
+{
+  "name": "agy-bili",
+  "displayName": "AGY Bili Reader",
+  "version": "0.1.0",
+  "description": "Transcript-first Bilibili video reader for Antigravity: persistent QR login with automatic cookie refresh, cursor-paged subtitles, hot/latest comment radar, danmaku sampling, and on-demand FFmpeg keyframes/audio/clips.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "HFZL4444",
+    "url": "https://github.com/HFZL4444"
+  },
+  "homepage": "https://github.com/HFZL4444/agy-bili",
+  "repository": "https://github.com/HFZL4444/agy-bili",
+  "suggestedPrompts": [
+    "Summarize this Bilibili video by chapter and check the latest comments for gotchas",
+    "Search this Bilibili tutorial transcript for a keyword and inspect keyframe screenshots",
+    "Sign in to Bilibili once with QR code and check agy-bili health status"
+  ]
+}
