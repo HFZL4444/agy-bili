@@ -433,12 +433,25 @@ class AuthManager:
                     if k not in cookies and k in qs and qs[k]:
                         cookies[k] = qs[k][0]
             if not cookies.get("SESSDATA") and redir_url.startswith("https://"):
-                try:
-                    ticket_resp = await client.get(redir_url)
-                    for k, v in ticket_resp.cookies.items():
-                        cookies.setdefault(k, v)
-                except Exception:
-                    pass
+                from urllib.parse import urlparse
+
+                redir_host = (urlparse(redir_url).hostname or "").lower()
+                allowed_ticket_domains = (
+                    "bilibili.com",
+                    "biligame.com",
+                    "biliapi.net",
+                    "biliapi.com",
+                )
+                if any(
+                    redir_host == d or redir_host.endswith("." + d)
+                    for d in allowed_ticket_domains
+                ):
+                    try:
+                        ticket_resp = await client.get(redir_url)
+                        for k, v in ticket_resp.cookies.items():
+                            cookies.setdefault(k, v)
+                    except Exception:
+                        pass
 
             refresh_token = str(data.get("refresh_token") or "")
 
