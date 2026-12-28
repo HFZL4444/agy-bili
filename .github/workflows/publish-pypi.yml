@@ -25,10 +25,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]" build twine
 
-      - name: Run Ruff and pytest
+      - name: Run Ruff, pytest, and publish guard
         run: |
           ruff check src tests scripts sidecars
           pytest -v
+          python scripts/guard_publish.py
 
       - name: Build sdist and wheel
         run: python -m build

@@ -226,13 +226,24 @@ class SidecarApp:
                     if path == "/api/list":
                         source = (query.get("source", ["history"])[0] or "history").strip()
                         target = (query.get("target", [""])[0] or "").strip() or None
+                        q_text = (query.get("query", [""])[0] or "").strip() or None
                         sort = (query.get("sort", ["latest"])[0] or "latest").strip()
                         limit = max(1, min(int(query.get("limit", ["18"])[0] or "18"), 30))
                         page = max(1, int(query.get("page", ["1"])[0] or "1"))
                         res = app.runner.run(
-                            app.client.list_videos(source=source, target=target, sort=sort, limit=limit, page=page),
+                            app.client.list_videos(
+                                source=source, target=target, sort=sort, limit=limit, page=page, query=q_text
+                            ),
                             timeout=30.0,
                         )
+                        self._send_json(HTTPStatus.OK, {"ok": True, **res})
+                        return
+
+                    if path == "/api/vault":
+                        q_text = (query.get("query", [""])[0] or "").strip() or None
+                        limit = max(1, min(int(query.get("limit", ["12"])[0] or "12"), 20))
+                        res = app.client.vault.search(q_text, limit=limit)
+                        res["stats"] = app.client.vault.stats()
                         self._send_json(HTTPStatus.OK, {"ok": True, **res})
                         return
 
@@ -352,10 +363,15 @@ class SidecarApp:
                         self._send_json(HTTPStatus.OK, {"ok": True, **res})
                         return
 
+                    if path == "/api/vault/clear":
+                        res = app.client.vault.clear()
+                        self._send_json(HTTPStatus.OK, {"ok": True, **res})
+                        return
+
                     if path == "/api/storyboard":
                         url = str(body.get("url") or "").strip()
                         mode = str(body.get("mode") or "peaks").strip().lower()
-                        if mode not in ("peaks", "storyboard"):
+                        if mode not in ("peaks", "storyboard", "slides"):
                             mode = "peaks"
                         count = max(2, min(int(body.get("count") or 6), 9))
                         page_val = body.get("page")
@@ -458,6 +474,11 @@ class SidecarApp:
                     "pinned": extracted.get("pinned_comments") or [],
                     "comments": extracted.get("latest_comments") or [],
                 },
+            }
+        if ctype in ("space", "bangumi"):
+            return {
+                "content_type": ctype,
+                "data": extracted,
             }
         if extracted.get("kind") in ("season", "series"):
             return {

@@ -149,13 +149,14 @@ def comments_cmd(
 @app.command("media")
 def media_cmd(
     url: Annotated[str, typer.Argument(help="Bilibili video URL, b23.tv link, or BV ID.")],
-    mode: Annotated[str, typer.Option("--mode", "-m", help="frames, storyboard, peaks, audio, or clip.")] = "frames",
+    mode: Annotated[str, typer.Option("--mode", "-m", help="frames, storyboard, peaks, slides, audio, or clip.")] = "frames",
     at: Annotated[list[str] | None, typer.Option("--at", help="Timestamp(s) for frames or start time.")] = None,
     duration: Annotated[float, typer.Option("--duration", "-d", help="Segment length in seconds.")] = 30.0,
-    count: Annotated[int, typer.Option("--count", "-c", help="Frame count for storyboard grid (2-9).")] = 6,
+    count: Annotated[int, typer.Option("--count", "-c", help="Frame count for storyboard/peaks/slides grid (2-9).")] = 6,
     page: Annotated[int | None, typer.Option("--page", "-p", help="Part number (1-based).")] = None,
+    transcribe: Annotated[str | None, typer.Option("--transcribe", help="Optional 'local' offline ASR for audio mode.")] = None,
 ) -> None:
-    """Extract keyframes, storyboard grids, lightweight audio (.m4a), or short clips (.mp4) via FFmpeg."""
+    """Extract keyframes, patch-aligned slides/peaks/storyboard grids, audio (.m4a), or clips (.mp4)."""
     client = BiliClient()
     start_t = at[0] if at else None
     res = asyncio.run(
@@ -167,6 +168,7 @@ def media_cmd(
             duration_sec=duration,
             count=count,
             page=page,
+            transcribe=transcribe,
         )
     )
     typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
@@ -187,18 +189,37 @@ def search_cmd(
 
 @app.command("list")
 def list_cmd(
-    source: Annotated[str, typer.Argument(help="history (Watch History), toview (Watch Later), fav (Favorites), or user (UP uploads).")] = "toview",
-    target: Annotated[str | None, typer.Option("--target", "-t", help="UP UID / space URL (for user) or folder media_id (for fav).")] = None,
+    source: Annotated[str, typer.Argument(help="history, toview, fav, user, or vault (local FTS5 search).")] = "toview",
+    target: Annotated[str | None, typer.Option("--target", "-t", help="UP UID/URL (user) or folder media_id (fav).")] = None,
+    query: Annotated[str | None, typer.Option("--query", "-q", help="Search query when source=vault.")] = None,
     sort: Annotated[str, typer.Option("--sort", "-s", help="latest, views, or favorites (for user).")] = "latest",
-    limit: Annotated[int, typer.Option("--limit", "-n", help="Max videos (1-30).")] = 15,
+    limit: Annotated[int, typer.Option("--limit", "-n", help="Max videos/results (1-30).")] = 15,
     page: Annotated[int, typer.Option("--page", "-p", help="Page number (1-based).")] = 1,
 ) -> None:
-    """List videos from Watch Later, Favorites folders, or a specific UP uploader."""
+    """List Watch History, Watch Later, Favorites, UP uploads, or search local FTS5 vault."""
     client = BiliClient()
     res = asyncio.run(
-        client.list_videos(source=source, target=target, sort=sort, limit=limit, page=page)
+        client.list_videos(source=source, target=target, sort=sort, limit=limit, page=page, query=query)
     )
     typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("vault")
+def vault_cmd(
+    query: Annotated[str | None, typer.Argument(help="Search keyword across locally indexed videos/posts.")] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n", help="Max results (1-20).")] = 8,
+    stats: Annotated[bool, typer.Option("--stats", help="Show local vault database stats.")] = False,
+    clear: Annotated[bool, typer.Option("--clear", help="Delete all indexed records from vault.db.")] = False,
+) -> None:
+    """Search, inspect, or clear the local SQLite FTS5 knowledge vault."""
+    client = BiliClient()
+    if clear:
+        typer.echo(json.dumps(client.vault.clear(), ensure_ascii=False, indent=2))
+        return
+    if stats and not query:
+        typer.echo(json.dumps(client.vault.stats(), ensure_ascii=False, indent=2))
+        return
+    typer.echo(json.dumps(client.vault.search(query, limit=limit), ensure_ascii=False, indent=2))
 
 
 @app.command("series")

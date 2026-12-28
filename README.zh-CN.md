@@ -3,7 +3,9 @@
 **面向 Google Antigravity、Claude Code 与 Codex 的「100% 只读 · 先文稿、按需看画」B 站深度阅读插件（Python / MCP）**
 
 [![CI](https://github.com/HFZL4444/agy-bili/actions/workflows/ci.yml/badge.svg)](https://github.com/HFZL4444/agy-bili/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/agy-bili)](https://pypi.org/project/agy-bili/)
 [![Release](https://img.shields.io/github/v/release/HFZL4444/agy-bili)](https://github.com/HFZL4444/agy-bili/releases)
+[![Glama MCP](https://glama.ai/mcp/servers/HFZL4444/agy-bili/badges/score.svg)](https://glama.ai/mcp/servers/HFZL4444/agy-bili)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 [English](README.md) | 简体中文
@@ -20,12 +22,12 @@
 - **多P网课与合集播单引擎（`bili_series`）**：兼容单BV多P视频、UP主合集（`ugc_season`/`collectiondetail`）与系列播单（`seriesdetail`），支持低Token全景目录、限流并发跨P搜字幕（`Semaphore(4)`+复用本地缓存，秒定位到第几P第几秒），以及一键批量导出整套Obsidian双链笔记目录（自动生成`00_课程总目录.md`）。
 - **热评与最新评论避坑雷达（`bili_comments`）**：支持连续翻页（最高 50 条）抓取置顶评论、高赞热评（自动并发补齐热评接口省略的楼中楼回复）与**按最新时间排序的评论**，帮 AI 一眼揪出“教程已失效 / 某步有暗坑”的真实反馈。
 - **Antigravity原生可视化侧边栏（`sidecars/bili_pane/`）与本地工作台（`agy-bili ui`）**：直接在Antigravity右侧辅助栏打开`[AGY Bili](sidecar://agy-bili/bili_pane/)`，可视化扫码登录、卡片流浏览观看历史/稍后再看/收藏夹、速览官方AI摘要与最新评论避坑雷达、预览高能6宫格故事板并一键导出Obsidian笔记；纯Python标准库本地回环服务+CSRF令牌校验，零Node依赖。
-- **按需FFmpeg弹幕高能故事板、均匀拼图、精准抽帧、纯音频与短片段（`bili_media`）**：
-  - `mode="peaks"`：分析全片弹幕密度曲线（并对“高能/截图/记笔记/总结/PPT”等高信息词做轻量加权），通过HTTP Range-Seek精准跳帧直击6个间距合理的最高能时刻，贴上时间戳与弹幕热度标签拼成**单张约130KB的高能6宫格故事板**，并附带各高能点代表弹幕。
-  - `mode="storyboard"`：通过HTTP Range-Seek等间隔抽取6张关键帧、贴上`MM:SS`时间戳标签并拼成**单张约130KB的省流缩略图拼图**，AI只需看1张图就能扫清整条视频的画面结构，再精准定位抽高清原帧。
-  - `mode="frames"`：直接对 B 站 DASH 流按时间戳 Range-Seek 精准抽帧（如 `["03:20", "08:45"]`），无需下载整条视频。
-  - `mode="audio"`：遇到无字幕视频时提取轻量 `.m4a` 音轨，Antigravity 原生 `read_file` 可直接听懂，无需额外折腾本地 Whisper。
-  - `mode="clip"`：按需截取不超过 120 秒的短片供原生视频理解。
+- **极致省Token视觉压缩引擎与可选离线ASR（`bili_media`）**：
+  - `mode="slides"`（PPT翻页/镜头切变去重抽帧）：通过HTTP Range-Seek采样并用感知哈希（dHash）自动滤除黑屏与重复静止帧，把无字幕PPT网课、板书或游戏配装攻略浓缩成**单张32px Patch对齐故事板**。
+  - `mode="peaks"`（弹幕高能权重拼图）：Top1/Top2高能帧自动放大占主视觉、其余帧紧凑排布，32px网格对齐+2px深色净缝，清晰看字还极致省多模态额度。
+  - `mode="storyboard"`/`frames`/`clip`/`audio`（音频支持可选`transcribe="local"`自动探测本机`faster-whisper`/`whisper-cli`离线转写，零重依赖）。
+- **零依赖本地SQLite FTS5私人知识库（`bili_list(source="vault")` / `agy-bili vault`）**：看过的视频字幕、动态、专栏与浏览过的收藏夹自动沉淀至`~/.agy-bili/vault.db`（支持中文二字组BM25检索），二轮复习毫秒级只捞TopK命中原句，彻底告别重复拉取与整章回灌（可用`AGY_BILI_VAULT=0`关闭或侧边栏一键清空）。
+- **UP主空间雷达、番剧优雅只读与安全门禁**：支持直贴`space.bilibili.com/<mid>`看投稿/合集/动态，支持`bangumi/play/ep|ss`只读看公开简介与风评（绝不绕过DRM/付费）；外部文本统一标注`untrusted_content: true`防Prompt注入，FFmpeg拉流强校验CDN白名单，常驻9个MCP工具总Schema描述由`scripts/guard_publish.py`死守≤2.8KB。
 - **只读站内搜索、免复制链接看历史、稍后再看与笔记导出（`bili_search`、`bili_list`、`agy-bili note`）**：
   - 支持直接让 AI 搜 B 站视频（按综合/最新/播放量/收藏排序）并串联字幕与最新评论避坑。
   - 支持读取本人**最近观看历史（`history`）**（看完视频连链接都不用复制，直接说“总结我刚才看的视频”）、**稍后再看（`toview`）**、**收藏夹（`fav`）**与指定 **UP 主近期投稿（`user`）**。

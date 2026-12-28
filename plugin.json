@@ -1,8 +1,8 @@
 {
   "name": "agy-bili",
   "displayName": "AGY Bili Reader",
-  "version": "0.5.0",
-  "description": "100% read-only, transcript-first Bilibili plugin, Sidebar UI workbench & MCP server for Antigravity: multi-part/collection cross-P subtitle search, dynamic/Opus & column article reader, danmaku-peak storyboards, direct-first proxy resilience, and batch Obsidian export.",
+  "version": "0.6.0",
+  "description": "100% read-only, ultra-low-token Bilibili plugin, Sidebar UI & MCP server: PPT slide-cut & weighted peak storyboards, local SQLite FTS5 vault search, multi-part/collection search, dynamic/article/space/bangumi reader, and prompt-injection defense.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "HFZL4444",

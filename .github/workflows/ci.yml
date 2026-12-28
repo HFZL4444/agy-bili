@@ -33,3 +33,6 @@ jobs:
 
       - name: Run pytest suite
         run: pytest -v
+
+      - name: Run publish & token-budget guard
+        run: python scripts/guard_publish.py

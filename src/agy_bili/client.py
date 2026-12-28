@@ -5,22 +5,30 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
-import math
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
 import httpx
-from PIL import Image, ImageDraw
+from PIL import Image
 
+from agy_bili.asr_fallback import detect_local_asr, transcribe_audio_local
 from agy_bili.auth import (
     DEFAULT_USER_AGENT,
     AuthManager,
     get_data_dir,
     get_proxy_settings,
+)
+from agy_bili.media_grid import (
+    FFMPEG_PROTOCOL_WHITELIST,
+    SheetTile,
+    build_contact_sheet,
+    select_distinct_slide_tiles,
+    validate_media_stream_url,
 )
 from agy_bili.opus import fetch_opus_post
 from agy_bili.peaks import detect_danmaku_peaks, parse_danmaku_xml
@@ -32,6 +40,7 @@ from agy_bili.series import (
     fetch_series_outline,
     search_series_transcripts,
 )
+from agy_bili.space import fetch_bangumi_readonly, fetch_space_radar
 from agy_bili.transcript import SubtitleCue, slice_transcript
 from agy_bili.url_utils import (
     format_timestamp,
@@ -42,6 +51,7 @@ from agy_bili.url_utils import (
     resolve_video_target,
     strip_html_tags,
 )
+from agy_bili.vault import KnowledgeVault
 from agy_bili.wbi import WbiKeyStore, sign_wbi_params
 
 _CACHE_TTL_SEC = 3600
@@ -123,6 +133,7 @@ class BiliClient:
         self.data_dir = data_dir if data_dir is not None else get_data_dir()
         self.auth = AuthManager(self.data_dir)
         self.wbi = WbiKeyStore(self.data_dir / "wbi-cache.json")
+        self.vault = KnowledgeVault(self.data_dir)
         self.cache_dir = self.data_dir / "cache"
         self.media_dir = self.data_dir / "media"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -403,6 +414,10 @@ class BiliClient:
                 "session_refresh": refresh_info,
             }
             self._write_cache(cache_id, bundle)
+            try:
+                self.vault.index_video_bundle(bundle)
+            except Exception:
+                pass
             return bundle
 
     async def extract_video(
@@ -425,12 +440,26 @@ class BiliClient:
             resolved = await resolve_any_target(url_or_id, page_override=page, client=client)
 
         if resolved.kind in ("opus", "article") and resolved.post is not None:
-            return await fetch_opus_post(
+            post = await fetch_opus_post(
                 self,
                 resolved.post,
                 max_chars=max_chars,
                 include_comments=True,
                 refresh_cache=refresh_cache,
+            )
+            post["untrusted_content"] = True
+            try:
+                self.vault.index_post(post)
+            except Exception:
+                pass
+            return post
+
+        if resolved.kind == "space" and resolved.space is not None:
+            return await fetch_space_radar(self, resolved.space.mid)
+
+        if resolved.kind == "bangumi" and resolved.bangumi is not None:
+            return await fetch_bangumi_readonly(
+                self, resolved.bangumi.kind, resolved.bangumi.target_id
             )
 
         if resolved.kind in ("season", "series"):
@@ -461,6 +490,7 @@ class BiliClient:
 
         out = {k: v for k, v in bundle.items() if k != "cues"}
         out.setdefault("content_type", "video")
+        out["untrusted_content"] = True
         out["transcript"] = transcript_slice
         return out
 
@@ -667,6 +697,7 @@ class BiliClient:
             extra = meta or {}
             return {
                 **extra,
+                "untrusted_content": True,
                 "oid": oid,
                 "reply_type": reply_type,
                 "sort": "latest" if mode == 2 else "hot",
@@ -757,6 +788,7 @@ class BiliClient:
             sampled = entries
 
         return {
+            "untrusted_content": True,
             "bvid": bundle["bvid"],
             "part": bundle["part"],
             "total_danmaku": total,
@@ -815,8 +847,9 @@ class BiliClient:
         duration_sec: float = 30.0,
         count: int = 6,
         page: int | None = None,
+        transcribe: str | None = None,
     ) -> dict[str, Any]:
-        """Extract on-demand keyframes, storyboard grids, lightweight audio (.m4a), or short clips (.mp4)."""
+        """Extract keyframes, patch-aligned slides/peaks/storyboard grids, audio (.m4a), or clips (.mp4)."""
         ffmpeg_bin = _find_ffmpeg()
         if not ffmpeg_bin:
             raise RuntimeError(
@@ -831,6 +864,11 @@ class BiliClient:
         async with self.auth.build_client(state, timeout=20.0) as client:
             video_url, audio_url = await self._get_play_streams(client, bvid, cid)
 
+        if video_url:
+            video_url = validate_media_stream_url(video_url)
+        if audio_url:
+            audio_url = validate_media_stream_url(audio_url)
+
         cookie_line = f"Cookie: {state.cookie_header()}\r\n" if state.cookies else ""
         ff_headers = (
             f"Referer: https://www.bilibili.com/\r\n"
@@ -841,7 +879,6 @@ class BiliClient:
         out_dir = self.media_dir / f"{bvid}_p{bundle['part']}"
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        # Honor direct-first proxy policy for FFmpeg HTTP stream fetches too
         proxy_cfg = get_proxy_settings()
         ff_env = dict(os.environ)
         if proxy_cfg["mode"] == "direct":
@@ -851,19 +888,24 @@ class BiliClient:
             ff_env["http_proxy"] = str(proxy_cfg["proxy"])
             ff_env["https_proxy"] = str(proxy_cfg["proxy"])
 
+        ff_base = [
+            ffmpeg_bin,
+            "-y",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            FFMPEG_PROTOCOL_WHITELIST,
+        ]
+
         if mode == "frames":
             if not video_url:
                 raise RuntimeError("No playable video stream returned by Bilibili playurl API.")
-            ts_list = [parse_timestamp(t) for t in (timestamps or [5.0])]
-            ts_list = ts_list[:8]
+            ts_list = [parse_timestamp(t) for t in (timestamps or [5.0])][:8]
             frames: list[dict[str, Any]] = []
             for sec in ts_list:
                 out_jpg = out_dir / f"frame_{int(round(sec))}s.jpg"
                 cmd = [
-                    ffmpeg_bin,
-                    "-y",
-                    "-loglevel",
-                    "error",
+                    *ff_base,
                     "-headers",
                     ff_headers,
                     "-ss",
@@ -903,7 +945,7 @@ class BiliClient:
             start_s = parse_timestamp(start_time) if start_time is not None else 0.0
             tag = f"audio_{int(round(start_s))}s" if start_time is not None else "audio_full"
             out_m4a = out_dir / f"{tag}.m4a"
-            cmd = [ffmpeg_bin, "-y", "-loglevel", "error", "-headers", ff_headers]
+            cmd = [*ff_base, "-headers", ff_headers]
             if start_time is not None:
                 cmd += ["-ss", f"{start_s:.2f}"]
             cmd += ["-i", stream_url]
@@ -913,13 +955,35 @@ class BiliClient:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=ff_env)
             if proc.returncode != 0 or not out_m4a.is_file():
                 raise RuntimeError(f"FFmpeg audio extraction failed: {proc.stderr.strip()}")
-            return {
+            audio_res: dict[str, Any] = {
                 "bvid": bvid,
                 "mode": "audio",
                 "path": str(out_m4a),
                 "bytes": out_m4a.stat().st_size,
                 "hint": "Listen directly via read_file(Path=..., AudioOptions=...) without needing local Whisper.",
             }
+            if (transcribe or "").strip().lower() in ("local", "auto", "whisper"):
+                asr = transcribe_audio_local(out_m4a)
+                audio_res["local_asr"] = {
+                    "ok": asr["ok"],
+                    "backend": asr["backend"],
+                    "cue_count": len(asr.get("cues") or []),
+                    "message": asr.get("message", ""),
+                }
+                if asr["ok"] and asr.get("cues"):
+                    cues = [
+                        SubtitleCue(start=c["start"], end=c["end"], text=c["text"])
+                        for c in asr["cues"]
+                    ]
+                    audio_res["transcript"] = slice_transcript(cues, max_chars=4500)
+                    bundle_copy = dict(bundle)
+                    bundle_copy["cues"] = asr["cues"]
+                    bundle_copy["subtitle_source"] = f"local_asr:{asr['backend']}"
+                    try:
+                        self.vault.index_video_bundle(bundle_copy)
+                    except Exception:
+                        pass
+            return audio_res
 
         if mode == "clip":
             if not video_url:
@@ -928,10 +992,7 @@ class BiliClient:
             dur_s = max(3.0, min(float(duration_sec), 120.0))
             out_mp4 = out_dir / f"clip_{int(round(start_s))}s_{int(round(dur_s))}s.mp4"
             cmd = [
-                ffmpeg_bin,
-                "-y",
-                "-loglevel",
-                "error",
+                *ff_base,
                 "-headers",
                 ff_headers,
                 "-ss",
@@ -986,7 +1047,7 @@ class BiliClient:
                 "hint": "Inspect this clip natively via read_file(Path=..., VideoOptions=...).",
             }
 
-        if mode in ("storyboard", "peaks"):
+        if mode in ("storyboard", "peaks", "slides"):
             if not video_url:
                 raise RuntimeError("No playable video stream returned by Bilibili playurl API.")
             tile_count = max(2, min(int(count), 9))
@@ -1008,25 +1069,26 @@ class BiliClient:
                     win_start = min(parse_timestamp(start_time), max(0.0, total_dur - 1.0))
                     win_end = min(total_dur - 0.5, win_start + max(4.0, float(duration_sec)))
                 else:
-                    win_start = total_dur * 0.05 if total_dur > 20 else 0.5
+                    win_start = total_dur * 0.04 if total_dur > 20 else 0.5
                     win_end = (
-                        total_dur * 0.95
+                        total_dur * 0.96
                         if total_dur > 20
                         else max(win_start + 1.0, total_dur - 0.5)
                     )
                 if win_end <= win_start:
                     win_end = min(total_dur, win_start + 1.0)
-                step = (win_end - win_start) / float(tile_count - 1) if tile_count > 1 else 0.0
-                ts_list = [round(win_start + i * step, 2) for i in range(tile_count)]
+                # For slides mode, oversample via fast HTTP Range-Seek then deduplicate with dHash
+                sample_n = min(max(tile_count * 2 + 4, 12), 18) if mode == "slides" else tile_count
+                step = (win_end - win_start) / float(sample_n - 1) if sample_n > 1 else 0.0
+                ts_list = [round(win_start + i * step, 2) for i in range(sample_n)]
 
-            tile_paths: list[tuple[int, float, Path]] = []
-            for idx, sec in enumerate(ts_list):
+            scale_w = 640 if mode in ("peaks", "slides") else 480
+            ff_sem = asyncio.Semaphore(4)
+
+            async def _capture_tile(idx: int, sec: float) -> tuple[int, float, Path] | None:
                 tile_jpg = out_dir / f"_tile_{mode}_{idx}_{int(round(sec))}s.jpg"
                 cmd = [
-                    ffmpeg_bin,
-                    "-y",
-                    "-loglevel",
-                    "error",
+                    *ff_base,
                     "-headers",
                     ff_headers,
                     "-ss",
@@ -1036,59 +1098,75 @@ class BiliClient:
                     "-frames:v",
                     "1",
                     "-vf",
-                    "scale=480:-2",
+                    f"scale={scale_w}:-2",
                     "-q:v",
                     "4",
                     str(tile_jpg),
                 ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45, env=ff_env)
+                async with ff_sem:
+                    proc = await asyncio.to_thread(
+                        subprocess.run,
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=45,
+                        env=ff_env,
+                    )
                 if proc.returncode == 0 and tile_jpg.is_file():
-                    tile_paths.append((idx, sec, tile_jpg))
+                    return (idx, sec, tile_jpg)
+                return None
+
+            raw_tiles = await asyncio.gather(
+                *(_capture_tile(idx, sec) for idx, sec in enumerate(ts_list))
+            )
+            tile_paths = [t for t in raw_tiles if t is not None]
+            tile_paths.sort(key=lambda item: item[0])
 
             if not tile_paths:
                 raise RuntimeError(f"FFmpeg failed to capture any frames for mode={mode!r}.")
 
-            cols = 3 if len(tile_paths) >= 5 else 2
-            rows = math.ceil(len(tile_paths) / cols)
-            loaded_tiles: list[tuple[int, float, Image.Image]] = []
+            sheet_tiles: list[SheetTile] = []
             try:
                 for orig_idx, sec, p in tile_paths:
                     with Image.open(p) as im:
-                        loaded_tiles.append((orig_idx, sec, im.convert("RGB")))
-
-                tile_w = max(im.width for _, _, im in loaded_tiles)
-                tile_h = max(im.height for _, _, im in loaded_tiles)
-                pad = 8
-                canvas_w = cols * tile_w + (cols + 1) * pad
-                canvas_h = rows * tile_h + (rows + 1) * pad
-                canvas = Image.new("RGB", (canvas_w, canvas_h), (18, 22, 30))
-                draw = ImageDraw.Draw(canvas)
-
-                for grid_idx, (orig_idx, sec, tile_im) in enumerate(loaded_tiles):
-                    r_idx, c_idx = divmod(grid_idx, cols)
-                    x = pad + c_idx * (tile_w + pad)
-                    y = pad + r_idx * (tile_h + pad)
-                    canvas.paste(tile_im, (x, y))
+                        rgb = im.convert("RGB")
                     if mode == "peaks" and orig_idx < len(peaks_meta):
                         pm = peaks_meta[orig_idx]
                         if pm["source"] == "danmaku_peak":
-                            label = f"{format_timestamp(sec)}  #{pm['rank']} ({pm['danmaku_count']}dm)"
-                            pill_bg = (159, 18, 57) if pm["rank"] <= 2 else (15, 23, 42)
+                            label = f"{format_timestamp(sec)} #{pm['rank']} ({pm['danmaku_count']}dm)"
+                            accent = int(pm["rank"]) <= 2
+                            prio = float(pm.get("score") or 0.0)
                         else:
                             label = format_timestamp(sec)
-                            pill_bg = (15, 23, 42)
+                            accent = False
+                            prio = 0.0
                     else:
                         label = format_timestamp(sec)
-                        pill_bg = (15, 23, 42)
-                    box_w = max(58, len(label) * 7 + 16)
-                    draw.rectangle([x + 6, y + 6, x + 6 + box_w, y + 28], fill=pill_bg)
-                    draw.text((x + 13, y + 11), label, fill=(248, 250, 252))
+                        accent = False
+                        prio = 0.0
+                    sheet_tiles.append(
+                        SheetTile(seconds=sec, label=label, image=rgb, priority=prio, accent=accent)
+                    )
 
-                if mode == "peaks":
-                    out_grid = out_dir / f"peaks_{len(loaded_tiles)}x.jpg"
-                else:
-                    out_grid = out_dir / f"storyboard_{int(round(win_start))}s_{len(loaded_tiles)}x.jpg"
-                canvas.save(out_grid, format="JPEG", quality=86)
+                sampled_candidates = len(sheet_tiles)
+                if mode == "slides":
+                    sheet_tiles = select_distinct_slide_tiles(
+                        sheet_tiles, target_count=tile_count
+                    )
+
+                out_grid = (
+                    out_dir / f"peaks_{len(sheet_tiles)}x.jpg"
+                    if mode == "peaks"
+                    else (
+                        out_dir / f"slides_{int(round(win_start))}s_{len(sheet_tiles)}x.jpg"
+                        if mode == "slides"
+                        else out_dir / f"storyboard_{int(round(win_start))}s_{len(sheet_tiles)}x.jpg"
+                    )
+                )
+                layout_mode = "weighted" if mode == "peaks" else "uniform"
+                sheet_info = build_contact_sheet(
+                    sheet_tiles, out_grid, layout=layout_mode
+                )
             finally:
                 for _, _, p in tile_paths:
                     try:
@@ -1099,26 +1177,28 @@ class BiliClient:
             result: dict[str, Any] = {
                 "bvid": bvid,
                 "mode": mode,
-                "grid": f"{cols}x{rows}",
-                "timestamps": [format_timestamp(sec) for _, sec, _ in tile_paths],
-                "path": str(out_grid),
-                "bytes": out_grid.stat().st_size,
-                "hint": (
-                    "Inspect this danmaku-peak contact sheet via read_file(Path=...) to see the video's highest-engagement moments before zooming in with mode='frames'."
-                    if mode == "peaks"
-                    else "Inspect this single contact-sheet image via read_file(Path=...) to scan the video visually before zooming into specific timestamps with mode='frames'."
-                ),
+                "grid": sheet_info["grid"],
+                "width": sheet_info["width"],
+                "height": sheet_info["height"],
+                "patch_aligned": sheet_info["patch_aligned"],
+                "timestamps": [format_timestamp(t.seconds) for t in sheet_tiles],
+                "path": sheet_info["path"],
+                "bytes": sheet_info["bytes"],
+                "hint": "Inspect this patch-aligned contact sheet via read_file(Path=...) before zooming in with mode='frames'.",
             }
+            if mode == "slides":
+                result["candidates_sampled"] = sampled_candidates
+                result["distinct_slides"] = len(sheet_tiles)
             if mode == "peaks":
-                captured_indices = {orig_idx for orig_idx, _, _ in tile_paths}
+                captured_secs = {round(t.seconds, 2) for t in sheet_tiles}
                 result["total_danmaku"] = total_danmaku
                 result["peaks"] = [
-                    peaks_meta[i] for i in range(len(peaks_meta)) if i in captured_indices
+                    p for p in peaks_meta if round(float(p["seconds"]), 2) in captured_secs
                 ]
             return result
 
         raise ValueError(
-            f"Unsupported media mode: {mode!r}. Use 'frames', 'storyboard', 'peaks', 'audio', or 'clip'."
+            f"Unsupported media mode: {mode!r}. Use 'frames', 'storyboard', 'peaks', 'slides', 'audio', or 'clip'."
         )
 
     async def search_videos(
@@ -1204,11 +1284,17 @@ class BiliClient:
         sort: str = "latest",
         limit: int = 15,
         page: int = 1,
+        query: str | None = None,
     ) -> dict[str, Any]:
-        """Read-only feed reader for Watch Later (`toview`), Favorites (`fav`), or UP uploads (`user`)."""
+        """Read-only feed reader for Watch History (`history`), Watch Later (`toview`), Favorites (`fav`), UP (`user`), or local FTS5 (`vault`)."""
         src = source.strip().lower()
         limit = max(1, min(int(limit), 30))
         page = max(1, int(page))
+
+        if src == "vault":
+            q_val = (query if query is not None else (str(target) if target is not None else "")).strip()
+            return self.vault.search(q_val or None, limit=limit)
+
         state, _ = await self.auth.ensure_fresh_session()
 
         async with await self._build_authed_client(state, timeout=20.0) as client:
@@ -1394,10 +1480,15 @@ class BiliClient:
                             "views": int(cnt.get("play") or 0),
                         }
                     )
+                folder_title = str(info.get("title") or "")
+                try:
+                    self.vault.index_fav_items(folder_title, items)
+                except Exception:
+                    pass
                 return {
                     "source": "fav",
                     "media_id": media_id,
-                    "folder_title": str(info.get("title") or ""),
+                    "folder_title": folder_title,
                     "total_count": int(info.get("media_count") or len(items)),
                     "page": page,
                     "returned_count": len(items),
@@ -1405,7 +1496,7 @@ class BiliClient:
                 }
 
         raise ValueError(
-            f"Unsupported list source: {source!r}. Use 'history', 'toview', 'fav', or 'user'."
+            f"Unsupported list source: {source!r}. Use 'history', 'toview', 'fav', 'user', or 'vault'."
         )
 
     async def export_markdown_note_info(
@@ -1581,6 +1672,21 @@ class BiliClient:
         media_files = [p for p in self.media_dir.rglob("*") if p.is_file()]
         media_bytes = sum(p.stat().st_size for p in media_files)
         proxy_cfg = get_proxy_settings()
+        vault_stats = self.vault.stats()
+        asr_info = detect_local_asr()
+        repair_hints: list[str] = []
+        if not status.get("logged_in"):
+            repair_hints.append("Login: run `agy-bili login` or call bili_login(action='start').")
+        if not ffmpeg_path:
+            if sys.platform == "win32":
+                repair_hints.append("Install FFmpeg: `winget install Gyan.FFmpeg`")
+            elif sys.platform == "darwin":
+                repair_hints.append("Install FFmpeg: `brew install ffmpeg`")
+            else:
+                repair_hints.append("Install FFmpeg: `sudo apt install ffmpeg`")
+        if not wbi_ok:
+            repair_hints.append("WBI unreachable: try setting `AGY_BILI_PROXY=system` or check network.")
+
         return {
             "data_dir": str(self.data_dir),
             "proxy_mode": proxy_cfg["mode"],
@@ -1593,4 +1699,7 @@ class BiliClient:
             "cached_videos": len(cache_files),
             "media_files": len(media_files),
             "media_mb": round(media_bytes / (1024 * 1024), 2),
+            "vault": vault_stats,
+            "local_asr": asr_info,
+            "repair_hints": repair_hints,
         }

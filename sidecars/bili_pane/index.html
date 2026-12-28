@@ -42,6 +42,32 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--pink); box-shadow: 0 0 10px var(--pink); }
 .ver { font-size: 11px; color: var(--muted); font-weight: 600; }
+.header-right { display: flex; align-items: center; gap: 6px; }
+.help-btn {
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px;
+  border-radius: 999px; font-size: 11px; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-sub);
+  transition: all 0.15s ease;
+}
+.help-btn:hover, .help-btn.active { border-color: var(--cyan); color: #e0f2fe; background: var(--cyan-soft); }
+.guide-drawer {
+  display: none; margin: 10px 12px 0; padding: 13px 14px;
+  background: linear-gradient(180deg, rgba(18, 24, 38, 0.98), rgba(11, 15, 26, 0.98));
+  border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius);
+  flex-direction: column; gap: 10px; max-height: 70vh; overflow-y: auto;
+}
+.guide-drawer.open { display: flex; }
+.guide-sec { display: flex; flex-direction: column; gap: 6px; }
+.guide-h { font-size: 12px; font-weight: 700; color: #e0f2fe; display: flex; align-items: center; justify-content: space-between; }
+.guide-list { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-sub); line-height: 1.55; }
+.guide-list strong { color: var(--text); }
+.guide-demos { display: flex; flex-wrap: wrap; gap: 6px; }
+.demo-chip {
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-sub);
+  border-radius: 8px; padding: 5px 9px; font-size: 11px; cursor: pointer; text-align: left;
+  transition: all 0.15s ease;
+}
+.demo-chip:hover { border-color: var(--pink); color: #ffffff; background: var(--pink-soft); }
 .status-pill {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
   border-radius: 999px; font-size: 11px; font-weight: 600; cursor: pointer;
@@ -135,9 +161,13 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
 }
 .chapters { display: flex; flex-wrap: wrap; gap: 6px; }
 .chap-pill {
-  font-size: 11px; padding: 3px 8px; border-radius: 6px;
+  font-size: 11px; padding: 4px 9px; border-radius: 6px; cursor: pointer;
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text-sub);
+  transition: border-color 0.15s ease, color 0.15s ease;
 }
+.chap-pill:hover { border-color: var(--cyan); color: #ffffff; }
+.preview-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.preview-grid .btn { width: 100%; text-align: center; padding: 8px 6px; }
 .part-pill {
   font-size: 11px; padding: 4px 9px; border-radius: 7px; cursor: pointer;
   background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text-sub);
@@ -215,9 +245,46 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
     <div class="brand">
       <span class="dot"></span>
       <span>AGY Bili</span>
-      <span class="ver mono" id="verTag">v0.5.0</span>
+      <span class="ver mono" id="verTag">v0.6.0</span>
     </div>
-    <button class="status-pill" id="statusPill" onclick="switchTab('auth')">检测中...</button>
+    <div class="header-right">
+      <button class="help-btn" id="guideToggleBtn" onclick="toggleGuide()">? 指南</button>
+      <button class="status-pill" id="statusPill" onclick="switchTab('auth')">检测中...</button>
+    </div>
+  </div>
+
+  <div class="guide-drawer" id="guideDrawer">
+    <div class="guide-h">
+      <span>30秒上手指南 · 100%只读 · 极致省额度</span>
+      <button class="btn sm" onclick="toggleGuide(false)">收起</button>
+    </div>
+    <div class="guide-sec">
+      <div class="guide-h" style="color:var(--pink);">一、平时90%场景：直接把链接发进对话框找AI聊</div>
+      <div class="guide-list">
+        <div>无需记任何命令！直接把<strong>单视频、多P网课、UP合集、B站动态、专栏、UP主页或番剧链接</strong>丢给AI，像平时聊天一样提问即可。点击下方示例可直接复制提问词：</div>
+      </div>
+      <div class="guide-demos">
+        <button class="demo-chip" onclick="copyTextPrompt('帮我总结我刚才在B站看的那条视频，顺便看看最新评论区有没有避坑提醒')">免复制链接：总结刚看的视频</button>
+        <button class="demo-chip" onclick="copyTextPrompt('帮我在这套多P网课里跨集搜索一下「关键词」出现在第几集第几分钟：粘贴链接')">多P/合集：跨集秒搜知识点</button>
+        <button class="demo-chip" onclick="copyTextPrompt('帮我截一下这个无字幕视频的PPT/板书关键画面并整理要点：粘贴链接')">无字幕视频：截PPT/板书看图</button>
+        <button class="demo-chip" onclick="copyTextPrompt('从我的B站本地检索库里查一下，我之前看过哪些视频提到过「关键词」？')">本地检索库：离线查以前看过的</button>
+      </div>
+    </div>
+    <div class="guide-sec">
+      <div class="guide-h">二、右侧侧边栏4个标签怎么用（可视化遥控器）</div>
+      <div class="guide-list">
+        <div>• <strong>我的片单</strong>：直接翻观看历史、稍后再看、收藏夹、搜B站，或在<strong>「本地检索库」</strong>里离线秒搜你看过的历史字幕与动态。</div>
+        <div>• <strong>视频速览</strong>：粘贴任意链接先看官方AI摘要、点章节复制提问词、合集全集搜字幕，或用<strong>关键画面预览</strong>（抓弹幕高能 / 截PPT板书 / 全片均匀扫）几秒拼出1张省额度预览图。</div>
+        <div>• <strong>扫码认证</strong>：首次用B站App扫码登录（凭证只存本机并自动续期，绝不外传），平时出问题可点此体检。</div>
+        <div>• <strong>导出笔记</strong>：把单条视频或整套多P/合集一键存成本地Obsidian/Notion Markdown笔记，不消耗AI额度。</div>
+      </div>
+    </div>
+    <div class="guide-sec">
+      <div class="guide-h" style="color:var(--green);">三、隐私与安全底线</div>
+      <div class="guide-list">
+        <div>全插件100%只读，绝不替你点赞、投币或发评论；登录态与本地检索库均只保存在你电脑的 <span class="mono">~/.agy-bili/</span>，随时可一键退出或清空。</div>
+      </div>
+    </div>
   </div>
 
   <div class="tabs">
@@ -236,10 +303,16 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
           <button class="pill-btn" data-src="toview" onclick="loadFeed('toview', this)">稍后再看</button>
           <button class="pill-btn" data-src="fav" onclick="loadFeed('fav', this)">收藏夹</button>
           <button class="pill-btn" data-src="search" onclick="showSearchMode(this)">站内搜索</button>
+          <button class="pill-btn" data-src="vault" onclick="showVaultMode(this)">本地检索库</button>
         </div>
         <div class="row" id="searchRow" style="display:none;">
           <input class="input" id="searchInput" placeholder="输入关键词搜索B站视频..." onkeydown="if(event.key==='Enter')runSearch()">
           <button class="btn primary" onclick="runSearch()">搜索</button>
+        </div>
+        <div class="row" id="vaultRow" style="display:none;">
+          <input class="input" id="vaultInput" placeholder="离线秒搜你看过的字幕、动态与收藏夹..." onkeydown="if(event.key==='Enter')runVaultSearch()">
+          <button class="btn cyan" onclick="runVaultSearch()">检索</button>
+          <button class="btn sm" onclick="clearVault()">清空</button>
         </div>
         <div class="subtabs" id="favFolders" style="display:none;"></div>
       </div>
@@ -252,13 +325,13 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
     <section class="panel" id="panel-inspect">
       <div class="card">
         <div class="row">
-          <input class="input" id="inspectInput" placeholder="粘贴视频BV、b23.tv、动态opus、专栏cv或合集链接..." onkeydown="if(event.key==='Enter')runInspect()">
+          <input class="input" id="inspectInput" placeholder="粘贴视频BV、动态opus、专栏cv、UP主页、番剧ep或合集链接..." onkeydown="if(event.key==='Enter')runInspect()">
           <button class="btn primary" id="inspectBtn" onclick="runInspect()">解析</button>
         </div>
       </div>
       <div id="inspectContainer">
         <div class="card">
-          <div class="muted">粘贴任意B站视频、多P网课、合集、动态（opus/t.bilibili.com）或专栏（cv）链接，或在「我的片单」点击「速览」，即可查看AI摘要、跨P搜字幕、弹幕高能6宫格与评论区避坑雷达。</div>
+          <div class="muted">粘贴任意B站视频、多P网课、合集、动态、专栏、UP主主页或番剧链接，或在「我的片单」点击「速览」，即可查看AI摘要、全集搜字幕、关键画面预览与评论区避坑雷达。</div>
         </div>
       </div>
     </section>
@@ -296,7 +369,7 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
         </div>
         <label class="check-row">
           <input type="checkbox" id="noteAllParts">
-          <span>批量导出整套多P/合集目录（自动生成00_课程总目录.md与Obsidian双链，最多前25集）</span>
+          <span>整套导出多P/合集目录（自动生成00_课程总目录.md与Obsidian双链，最多前25集）</span>
         </label>
         <div id="noteActions" class="row" style="display:none;flex-wrap:wrap;">
           <button class="btn green sm" onclick="copyNote()">复制Markdown</button>
@@ -353,6 +426,19 @@ function mediaUrl(relPathUrl) {
   return relPathUrl + sep + 'token=' + encodeURIComponent(TOKEN);
 }
 
+function toggleGuide(forceState) {
+  const drawer = document.getElementById('guideDrawer');
+  const btn = document.getElementById('guideToggleBtn');
+  if (!drawer || !btn) return;
+  const open = typeof forceState === 'boolean' ? forceState : !drawer.classList.contains('open');
+  drawer.classList.toggle('open', open);
+  btn.classList.toggle('active', open);
+}
+
+function copyTextPrompt(text) {
+  navigator.clipboard.writeText(text).then(() => toast('已复制示例提问词，粘贴到对话框即可！')).catch(() => toast('复制失败，请手动复制'));
+}
+
 function switchTab(name) {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
   document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === 'panel-' + name));
@@ -361,6 +447,28 @@ function switchTab(name) {
 function copyPrompt(bvid, title) {
   const prompt = `用agy-bili总结这个B站视频（${title || bvid}）的核心内容，并检查最新评论区有没有失效或踩坑提醒：https://www.bilibili.com/video/${bvid}`;
   navigator.clipboard.writeText(prompt).then(() => toast('已复制AI总结指令，粘贴到对话即可！')).catch(() => toast('复制失败，请手动复制'));
+}
+
+function copyChapterPrompt(bvid, timeStr, chapTitle) {
+  const prompt = `用agy-bili重点讲解这个B站视频在${timeStr}（${chapTitle || '该章节'}）前后的核心内容：https://www.bilibili.com/video/${bvid}`;
+  navigator.clipboard.writeText(prompt).then(() => toast(`已复制「${timeStr}」章节提问指令！`)).catch(() => toast('复制失败，请手动复制'));
+}
+
+function formatSubtitleLabel(raw) {
+  if (!raw || raw === 'none') return '无字幕';
+  const low = String(raw).toLowerCase();
+  if (low.startsWith('ai-zh')) return '中文字幕（AI生成）';
+  if (low.startsWith('zh')) return '中文字幕';
+  if (low.startsWith('ai-en')) return '英文字幕（AI生成）';
+  if (low.startsWith('en')) return '英文字幕';
+  if (low.startsWith('ai-ja')) return '日文字幕（AI生成）';
+  return String(raw);
+}
+
+function formatProxyLabel(mode) {
+  if (mode === 'direct') return '直连B站 (direct)';
+  if (mode === 'system') return '系统代理 (system)';
+  return mode;
 }
 
 function inspectVideo(bvid) {
@@ -389,13 +497,23 @@ async function refreshStatus() {
     const cachedCount = Number(d.cached_videos ?? d.cache_files ?? 0);
     const mediaCount = Number(d.media_files ?? 0);
     const mediaMb = d.media_mb != null ? (' · ' + d.media_mb + ' MB') : '';
+    const vaultDocs = Number((d.vault && d.vault.documents) ?? 0);
+    const vaultKb = (d.vault && d.vault.size_kb != null) ? (' · ' + d.vault.size_kb + ' KB') : '';
+    const asrBackend = (d.local_asr && d.local_asr.available) ? d.local_asr.backend : '未安装（可选）';
+    const hintsHtml = Array.isArray(d.repair_hints) && d.repair_hints.length
+      ? `<div class="summary-box" style="grid-column:1/-1;"><strong>快捷修复指引</strong>\n${d.repair_hints.map(esc).join('\n')}</div>`
+      : '';
+    const proxyLabel = formatProxyLabel(proxyMode);
     grid.innerHTML = `
       <div class="kv"><div class="kv-k">登录状态</div><div class="kv-v" style="color:${auth.logged_in ? 'var(--green)' : 'var(--amber)'};">${auth.logged_in ? '有效 (' + esc(auth.uname || auth.mid) + ')' : '匿名模式'}</div></div>
-      <div class="kv"><div class="kv-k">自动续期凭证</div><div class="kv-v" style="color:${auth.has_refresh_token ? 'var(--green)' : 'var(--muted)'};">${auth.has_refresh_token ? '已就绪 (RSA-OAEP)' : '未获取'}</div></div>
-      <div class="kv"><div class="kv-k">代理策略</div><div class="kv-v" style="color:var(--cyan);">${esc(proxyMode)}${d.proxy_url ? ' (' + esc(d.proxy_url) + ')' : ''}</div></div>
-      <div class="kv"><div class="kv-k">FFmpeg</div><div class="kv-v" style="color:${ffmpegOk ? 'var(--green)' : 'var(--amber)'};" title="${esc(d.ffmpeg_path || '')}">${ffmpegOk ? '可用 (已就绪)' : '未安装（仅影响抽帧/音频）'}</div></div>
-      <div class="kv"><div class="kv-k">WBI签名</div><div class="kv-v" style="color:${wbiOk ? 'var(--green)' : 'var(--danger)'};" title="${esc(d.wbi_error || '')}">${wbiOk ? '连通正常' : ('异常' + (d.wbi_error ? ' · ' + esc(d.wbi_error) : ''))}</div></div>
+      <div class="kv" title="基于B站官方RSA-OAEP机制自动续期"><div class="kv-k">登录自动续期</div><div class="kv-v" style="color:${auth.has_refresh_token ? 'var(--green)' : 'var(--muted)'};">${auth.has_refresh_token ? '已开启' : '未获取'}</div></div>
+      <div class="kv"><div class="kv-k">代理策略</div><div class="kv-v" style="color:var(--cyan);">${esc(proxyLabel)}${d.proxy_url ? ' · ' + esc(d.proxy_url) : ''}</div></div>
+      <div class="kv"><div class="kv-k">FFmpeg</div><div class="kv-v" style="color:${ffmpegOk ? 'var(--green)' : 'var(--amber)'};" title="${esc(d.ffmpeg_path || '')}">${ffmpegOk ? '已就绪' : '未安装（仅影响抽帧/音频）'}</div></div>
+      <div class="kv"><div class="kv-k">B站接口 (WBI)</div><div class="kv-v" style="color:${wbiOk ? 'var(--green)' : 'var(--danger)'};" title="${esc(d.wbi_error || '')}">${wbiOk ? '连通正常' : ('异常' + (d.wbi_error ? ' · ' + esc(d.wbi_error) : ''))}</div></div>
       <div class="kv"><div class="kv-k">本地缓存</div><div class="kv-v">${cachedCount} 条视频 / ${mediaCount} 媒体${esc(mediaMb)}</div></div>
+      <div class="kv" title="SQLite FTS5离线全文检索库"><div class="kv-k">本地检索库</div><div class="kv-v" style="color:var(--cyan);">${vaultDocs} 篇索引${esc(vaultKb)}</div></div>
+      <div class="kv"><div class="kv-k">离线语音转写</div><div class="kv-v" style="color:${(d.local_asr && d.local_asr.available) ? 'var(--green)' : 'var(--muted)'};">${esc(asrBackend)}</div></div>
+      ${hintsHtml}
     `;
   } catch (err) {
     pill.className = 'status-pill warn';
@@ -440,6 +558,7 @@ async function loadFeed(source, btnEl, target = '') {
     btnEl.classList.add('active');
   }
   document.getElementById('searchRow').style.display = 'none';
+  document.getElementById('vaultRow').style.display = 'none';
   if (source !== 'fav') document.getElementById('favFolders').style.display = 'none';
   const box = document.getElementById('feedContainer');
   box.innerHTML = '<div class="muted" style="padding:16px;text-align:center;">正在加载...</div>';
@@ -469,8 +588,55 @@ function showSearchMode(btnEl) {
   document.querySelectorAll('#panel-feeds > .card > .subtabs .pill-btn').forEach((b) => b.classList.remove('active'));
   btnEl.classList.add('active');
   document.getElementById('favFolders').style.display = 'none';
+  document.getElementById('vaultRow').style.display = 'none';
   document.getElementById('searchRow').style.display = 'flex';
   document.getElementById('searchInput').focus();
+}
+
+function showVaultMode(btnEl) {
+  document.querySelectorAll('#panel-feeds > .card > .subtabs .pill-btn').forEach((b) => b.classList.remove('active'));
+  btnEl.classList.add('active');
+  document.getElementById('favFolders').style.display = 'none';
+  document.getElementById('searchRow').style.display = 'none';
+  document.getElementById('vaultRow').style.display = 'flex';
+  document.getElementById('vaultInput').focus();
+  runVaultSearch();
+}
+
+async function runVaultSearch() {
+  const kw = (document.getElementById('vaultInput')?.value || '').trim();
+  const box = document.getElementById('feedContainer');
+  box.innerHTML = '<div class="muted" style="padding:16px;text-align:center;">正在搜索你看过的本地记录...</div>';
+  try {
+    const res = await api('/api/vault?query=' + encodeURIComponent(kw) + '&limit=12');
+    const items = res.results || [];
+    if (!items.length) {
+      box.innerHTML = `<div class="card"><div class="muted">本地检索库共索引${res.total_indexed || 0}篇内容${kw ? '，未命中「' + esc(kw) + '」' : '（速览视频/动态/收藏夹后会自动入库）'}。</div></div>`;
+      return;
+    }
+    box.innerHTML = `<div class="muted">本地检索库共${res.total_indexed || 0}篇索引，命中${items.length}条：</div>` + items.map((r) => `
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong style="font-size:12px;">[${esc(r.kind)}] ${esc(r.title)}</strong>
+          <button class="btn cyan sm" onclick="document.getElementById('inspectInput').value='${esc(r.url)}'; switchTab('inspect'); runInspect();">速览</button>
+        </div>
+        <div class="muted">${esc(r.author || '')}${r.duration ? ' · ' + esc(r.duration) : ''}</div>
+        ${(r.hits || []).map((h) => `<div class="peak-item"><span class="mono" style="color:var(--cyan);">${h.time ? '[' + esc(h.time) + '] ' : ''}</span>${esc(h.snippet)}</div>`).join('')}
+      </div>`).join('');
+  } catch (err) {
+    box.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+  }
+}
+
+async function clearVault() {
+  try {
+    const res = await api('/api/vault/clear', { method: 'POST', body: {} });
+    toast(`已清空本地知识库（移除${res.removed_documents || 0}条）`);
+    refreshStatus();
+    runVaultSearch();
+  } catch (err) {
+    toast('清空失败：' + err.message);
+  }
 }
 
 async function runSearch() {
@@ -568,6 +734,43 @@ function renderInspect() {
     return;
   }
 
+  if (d.content_type === 'space' && d.data) {
+    const sp = d.data;
+    const prof = sp.profile || {};
+    box.innerHTML = `
+      <div class="card">
+        <div style="font-size:14px;font-weight:700;">UP主空间 · ${esc(prof.name || ('UID ' + sp.mid))}</div>
+        <div class="muted" style="color:var(--text-sub);">UID ${esc(sp.mid)} · 投稿${sp.total_videos || 0}条 · Lv.${prof.level || 0}</div>
+        ${prof.sign ? `<div class="post-body">${esc(prof.sign)}</div>` : ''}
+        ${(sp.collections || []).length ? `<div class="chapters">${sp.collections.map(c => `<button class="part-pill" onclick="document.getElementById('inspectInput').value='${esc(c.url)}'; runInspect();">${esc(c.title)} (${c.total})</button>`).join('')}</div>` : ''}
+      </div>
+      <div class="card">
+        <div class="card-title"><span>近期投稿</span></div>
+        <div class="peak-list">${(sp.recent_videos || []).map(v => `
+          <div class="comment-item" style="flex-direction:row;justify-content:space-between;align-items:center;">
+            <span>${esc(v.title)} <span class="muted mono">(${esc(v.duration)})</span></span>
+            <button class="btn cyan sm" onclick="inspectVideo('${esc(v.bvid)}')">速览</button>
+          </div>`).join('')}</div>
+      </div>`;
+    return;
+  }
+
+  if (d.content_type === 'bangumi' && d.data) {
+    const bg = d.data;
+    box.innerHTML = `
+      <div class="card">
+        <div style="font-size:14px;font-weight:700;">番剧/纪录片 · ${esc(bg.title)}</div>
+        <div class="muted" style="color:var(--text-sub);">共${bg.total_episodes || 0}集${bg.rating && bg.rating.score ? ' · 评分' + bg.rating.score : ''}（只读公开简介与风评）</div>
+        ${bg.evaluate ? `<div class="post-body">${esc(bg.evaluate)}</div>` : ''}
+        <div class="peak-list">${(bg.hot_comments || []).map(c => `
+          <div class="comment-item">
+            <div class="comment-head"><span>${esc(c.author)}</span><span>赞 ${c.likes || 0}</span></div>
+            <div>${esc(c.content)}</div>
+          </div>`).join('')}</div>
+      </div>`;
+    return;
+  }
+
   if (d.content_type === 'series' && d.series) {
     const s = d.series;
     const items = s.items || [];
@@ -595,6 +798,7 @@ function renderInspect() {
   const uploader = v.uploader || v.author || '';
   const durText = v.duration_text || v.duration || '';
   const subSrc = v.subtitle_source && v.subtitle_source !== 'none' ? v.subtitle_source : '';
+  const subLabel = formatSubtitleLabel(subSrc);
   const aiSum = v.ai_summary || {};
   const outlineLines = Array.isArray(aiSum.outline)
     ? aiSum.outline.map(o => '• [' + (o.time || '00:00') + '] ' + (o.title || '')).join('\n')
@@ -602,42 +806,54 @@ function renderInspect() {
   const summaryText = [aiSum.summary || '', outlineLines].filter(Boolean).join('\n');
   const chapters = v.chapters || [];
   const pages = Array.isArray(v.pages) ? v.pages : [];
-  const hasSeries = (v.total_parts && v.total_parts > 1) || Boolean(v.ugc_season);
-  const seasonLabel = v.ugc_season ? `所属合集「${v.ugc_season.title}」（共${v.ugc_season.total_items}集）` : `多P视频（共${v.total_parts}P）`;
+  const isMultiPart = Boolean(v.total_parts && v.total_parts > 1);
+  const hasSeries = isMultiPart || Boolean(v.ugc_season);
+  const seasonLabel = v.ugc_season
+    ? `合集「${v.ugc_season.title}」· 共${v.ugc_season.total_items}集`
+    : `多P视频 · 共${v.total_parts}P`;
+  const searchBtnText = v.ugc_season ? '全集搜字幕' : '跨P搜字幕';
+  const metaParts = [
+    uploader,
+    bvid,
+    isMultiPart ? `P${v.part || 1}/${v.total_parts}` : '',
+    durText ? `时长${durText}` : '',
+    subLabel,
+  ].filter(Boolean);
 
   box.innerHTML = `
     <div class="card">
       <div style="font-size:14px;font-weight:700;">${esc(v.title || bvid)}</div>
-      <div class="muted" style="color:var(--text-sub);">${esc(uploader)} · ${esc(bvid)} · P${v.part || 1}/${v.total_parts || 1} · 时长${esc(durText)} · 字幕${subSrc ? esc(subSrc) : '无字幕'}</div>
+      <div class="muted" style="color:var(--text-sub);">${esc(metaParts.join(' · '))}</div>
       <div class="row" style="flex-wrap:wrap;">
         <button class="btn primary sm" onclick="copyPrompt('${esc(bvid)}', ${JSON.stringify(v.title || bvid).replace(/"/g, '&quot;')})">复制AI总结指令</button>
         <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=false; switchTab('note'); runExportNote();">一键导Obsidian笔记</button>
       </div>
       ${summaryText ? `<div class="summary-box"><strong>B站官方AI摘要</strong>\n${esc(summaryText)}</div>` : ''}
-      ${chapters.length ? `<div class="chapters">${chapters.map(c => `<span class="chap-pill mono">${esc(c.time || c.start || '')} ${esc(c.title || '')}</span>`).join('')}</div>` : ''}
+      ${chapters.length ? `<div class="chapters" title="点击任意章节可复制对应提问指令">${chapters.map(c => `<button type="button" class="chap-pill mono" onclick="copyChapterPrompt('${esc(bvid)}', '${esc(c.time || c.start || '')}', ${JSON.stringify(c.title || '').replace(/"/g, '&quot;')})">${esc(c.time || c.start || '')} ${esc(c.title || '')}</button>`).join('')}</div>` : ''}
     </div>
     ${hasSeries ? `
     <div class="card">
       <div class="card-title">
-        <span>${esc(seasonLabel)} · 跨P字幕检索</span>
-        <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=true; switchTab('note'); runExportNote();">整套导Obsidian</button>
+        <span>${esc(seasonLabel)}</span>
+        <button class="btn green sm" onclick="document.getElementById('noteAllParts').checked=true; switchTab('note'); runExportNote();">整套导笔记</button>
       </div>
       ${pages.length > 1 ? `<div class="chapters">${pages.slice(0, 20).map(p => `<button class="part-pill ${p.page === v.part ? 'active' : ''}" onclick="runInspect(${p.page})">P${p.page} ${esc(p.part).slice(0, 14)}</button>`).join('')}</div>` : ''}
       <div class="row">
-        <input class="input" id="seriesQueryInput" placeholder="输入知识点关键词，跨P定位具体哪一集哪一秒..." onkeydown="if(event.key==='Enter')runSeriesSearch()">
-        <button class="btn cyan sm" onclick="runSeriesSearch()">跨P搜字幕</button>
+        <input class="input" id="seriesQueryInput" placeholder="搜一个词，直接定位它在第几集、第几分钟出现..." onkeydown="if(event.key==='Enter')runSeriesSearch()">
+        <button class="btn cyan sm" onclick="runSeriesSearch()">${searchBtnText}</button>
       </div>
       <div id="seriesSearchArea"></div>
     </div>` : ''}
     <div class="card">
-      <div class="card-title">
-        <span>视觉故事板（HTTP Range-Seek · ≈130KB）</span>
+      <div class="card-title" title="采用32px Patch网格对齐与HTTP Range-Seek抽帧，无需下载整片">
+        <span>关键画面预览（一图看全片 · 省额度）</span>
       </div>
-      <div class="row" style="flex-wrap:wrap;">
-        <button class="btn primary sm" id="btnPeaks" onclick="runStoryboard('peaks')">弹幕高能6宫格 (peaks)</button>
-        <button class="btn cyan sm" id="btnUniform" onclick="runStoryboard('storyboard')">均匀6宫格 (storyboard)</button>
+      <div class="preview-grid">
+        <button class="btn primary sm" id="btnPeaks" title="按弹幕热度抓取6个高能瞬间，Top2主画面放大展示" onclick="runStoryboard('peaks')">抓弹幕高能</button>
+        <button class="btn green sm" id="btnSlides" title="自动跳过黑屏与重复镜头，提取PPT/板书/配装翻页画面" onclick="runStoryboard('slides')">截PPT/板书</button>
+        <button class="btn cyan sm" id="btnUniform" title="按时间轴均匀截取6张画面，快速预览整条视频" onclick="runStoryboard('storyboard')">全片均匀扫</button>
       </div>
-      <div id="storyboardArea"><div class="muted">按需点击上方按钮，自动定位弹幕密度最高时刻或均匀扫全片，零整片下载。</div></div>
+      <div id="storyboardArea"><div class="muted">无需下载整条视频，点一下几秒拼出1张带时间戳的高清关键帧合集，发给AI看图既清晰又省额度。</div></div>
     </div>
     <div class="card">
       <div class="card-title">
@@ -679,7 +895,8 @@ async function runStoryboard(mode) {
   if (!currentInspectData || !currentInspectData.video) return;
   const bvid = currentInspectData.video.bvid;
   const area = document.getElementById('storyboardArea');
-  area.innerHTML = `<div class="muted">正在调用FFmpeg抽取${mode === 'peaks' ? '弹幕高能锚点' : '均匀'}6宫格故事板，通常需要5~12秒...</div>`;
+  const modeNames = { peaks: '弹幕高能画面', slides: 'PPT/板书关键帧', storyboard: '全片均匀预览图' };
+  area.innerHTML = `<div class="muted">正在抽取${modeNames[mode] || '关键画面'}并拼合高清预览图，通常只需3~8秒...</div>`;
   try {
     const res = await api('/api/storyboard', { method: 'POST', body: { url: bvid, mode, count: 6 } });
     const kb = Math.round((res.bytes || 0) / 1024);
@@ -767,8 +984,8 @@ async function runExportNote() {
   btn.disabled = true;
   pre.style.display = 'block';
   pre.textContent = allParts
-    ? '正在并发拉取多P/合集字幕并生成Obsidian双链总目录与分集笔记...'
-    : '正在组装YAML头、官方AI摘要、时间戳字幕与评论避坑笔记...';
+    ? '正在并发拉取全集字幕并生成Obsidian双链总目录与分集笔记...'
+    : '正在整理AI摘要、时间轴字幕与评论区避坑要点...';
   try {
     currentNote = await api('/api/note', { method: 'POST', body: { url, save_local: true, all_parts: allParts } });
     pre.textContent = currentNote.markdown || '';

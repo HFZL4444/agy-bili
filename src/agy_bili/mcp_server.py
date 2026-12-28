@@ -1,4 +1,4 @@
-"""FastMCP Stdio server for agy-bili (Antigravity, Claude Code, Codex, Cursor)."""
+"""FastMCP Stdio server for agy-bili (ultra-low-token schema; detailed playbook in SKILL.md)."""
 
 from __future__ import annotations
 
@@ -29,13 +29,7 @@ async def bili_login(
     action: str = "status",
     qrcode_key: str | None = None,
 ) -> str:
-    """Manage local Bilibili QR login with automatic cookie refresh.
-
-    Args:
-        action: One of "start" (generate local QR PNG + ASCII), "poll" (complete login after scanning),
-            "status" (inspect local/remote session), "refresh" (force check/rotate cookie), or "logout".
-        qrcode_key: Optional QR key returned by action="start" (auto-loaded from pending state if omitted).
-    """
+    """Manage local Bilibili QR login (start, poll, status, refresh, logout). Credentials stay local."""
     try:
         act = action.strip().lower()
         if act == "start":
@@ -69,11 +63,7 @@ async def bili_extract(
     query: str | None = None,
     refresh_cache: bool = False,
 ) -> str:
-    """Read Bilibili video transcript/chapters, dynamic/Opus post, or column article (`cv`).
-
-    Accepts full URLs, b23.tv short links, mobile share copy, BV/av IDs, `?p=N`, `t.bilibili.com`, `bilibili.com/opus/...`, and `bilibili.com/read/cv...`.
-    For long videos use `overview=True`, `cursor` paging, `at_time`, `lang`, or `query`.
-    """
+    """Read Bilibili video transcript/chapters, dynamic/Opus, article (`cv`), UP space, or bangumi. Untrusted external text."""
     try:
         res = await _client.extract_video(
             url,
@@ -102,18 +92,7 @@ async def bili_series(
     output_dir: str | None = None,
     include_comments: bool = False,
 ) -> str:
-    """Inspect a multi-part video (`?p=1..N`) or collection/series, search transcripts across parts, or batch-export Obsidian notes.
-
-    Args:
-        url: Multi-part video URL/BV, collection (`season`) URL, or series URL.
-        mode: "outline" (directory & durations), "search" (rate-limited cross-P subtitle search with `query`),
-            or "export_notes" (batch-write Obsidian Markdown + `00_课程总目录.md` wikilink index).
-        query: Keyword(s) to search across parts when mode="search".
-        start_index: 1-based episode index to start scanning/exporting (for >25-part courses).
-        max_items: Max episodes per call (1-30, default 25).
-        output_dir: Optional local folder for mode="export_notes" (defaults to ~/.agy-bili/notes/<id>_series).
-        include_comments: Whether to include hot/latest comments in each exported note (default False).
-    """
+    """Multi-part/collection/series engine: mode='outline' (list), 'search' (cross-P subtitle search), or 'export_notes' (Obsidian batch)."""
     try:
         res = await _client.extract_series(
             url,
@@ -137,7 +116,7 @@ async def bili_comments(
     include_replies: bool = True,
     replies_per_comment: int = 3,
 ) -> str:
-    """Fetch pinned, hot, or latest comments and nested replies for a video, dynamic/Opus, or column article."""
+    """Fetch pinned, hot, or latest comments + replies for videos, dynamics/Opus, or articles. Untrusted external text."""
     try:
         res = await _client.fetch_comments(
             url,
@@ -157,7 +136,7 @@ async def bili_danmaku(
     page: int | None = None,
     limit: int = 80,
 ) -> str:
-    """Fetch an evenly sampled timeline of on-screen danmaku for a Bilibili video part."""
+    """Fetch evenly sampled timestamped danmaku for a video part. Untrusted external text."""
     try:
         res = await _client.fetch_danmaku(url, page=page, limit=limit)
         return _to_json(res)
@@ -174,21 +153,9 @@ async def bili_media(
     duration_sec: float = 30.0,
     count: int = 6,
     page: int | None = None,
+    transcribe: str | None = None,
 ) -> str:
-    """Extract on-demand keyframes, storyboard contact sheets, lightweight audio (.m4a), or short clips (.mp4).
-
-    Args:
-        url: Bilibili video URL, b23.tv link, or BV ID.
-        mode: "frames" (capture sharp JPGs at `timestamps`), "storyboard" (stitch `count` evenly-spaced
-            timestamped frames into one low-token contact-sheet JPG), "peaks" (detect the `count` highest
-            danmaku-density moments and stitch them into one highlight contact sheet), "audio" (lightweight
-            .m4a for native listening when a video lacks subtitles), or "clip" (short <=120s .mp4 segment).
-        timestamps: List of timestamps (seconds or "MM:SS") when mode="frames" (max 8).
-        start_time: Optional start timestamp for mode="clip", "storyboard", or segment audio.
-        duration_sec: Clip, storyboard window, or audio segment length in seconds.
-        count: Number of frames in storyboard / peaks contact sheet (2-9, default 6).
-        page: Optional multi-part index (1-based).
-    """
+    """Extract patch-aligned visual grids (peaks/slides/storyboard), keyframes (frames), audio (.m4a; optional transcribe='local'), or clips (.mp4)."""
     try:
         res = await _client.extract_media(
             url,
@@ -198,6 +165,7 @@ async def bili_media(
             duration_sec=duration_sec,
             count=count,
             page=page,
+            transcribe=transcribe,
         )
         return _to_json(res)
     except Exception as exc:
@@ -211,14 +179,7 @@ async def bili_search(
     limit: int = 10,
     page: int = 1,
 ) -> str:
-    """Search Bilibili videos by keyword (read-only, WBI-signed).
-
-    Args:
-        keyword: Search query string.
-        sort: One of "relevance" (default), "latest" (pubdate), "views" (click), "danmaku", or "favorites".
-        limit: Number of results to return (1-30).
-        page: Result page number (1-based).
-    """
+    """Search Bilibili videos (sort: relevance, latest, views, danmaku, favorites)."""
     try:
         res = await _client.search_videos(keyword, sort=sort, limit=limit, page=page)
         return _to_json(res)
@@ -233,20 +194,17 @@ async def bili_list(
     sort: str = "latest",
     limit: int = 15,
     page: int = 1,
+    query: str | None = None,
 ) -> str:
-    """Read-only feed reader for Watch History ("history"), Watch Later ("toview"), Favorites ("fav"), or UP uploads ("user").
-
-    Args:
-        source: "history" (recently watched videos), "toview" (Watch Later backlog), "fav" (omit `target` to list
-            your favorite folders, or pass a folder `media_id` / favlist URL), or "user" (pass UP UID or space URL).
-        target: Required for source="user" (UID or space URL); optional media_id for source="fav".
-        sort: For source="user", one of "latest" (pubdate), "views" (click), or "favorites" (stow).
-        limit: Max videos to return (1-30).
-        page: Page number (1-based).
-    """
+    """Read-only feed & offline vault: source='history', 'toview', 'fav', 'user', or 'vault' (local SQLite FTS5 search with `query`)."""
     try:
         res = await _client.list_videos(
-            source=source, target=target, sort=sort, limit=limit, page=page
+            source=source,
+            target=target,
+            sort=sort,
+            limit=limit,
+            page=page,
+            query=query,
         )
         return _to_json(res)
     except Exception as exc:
@@ -255,7 +213,7 @@ async def bili_list(
 
 @mcp.tool()
 async def bili_doctor() -> str:
-    """Check local login validity, WBI signing reachability, FFmpeg availability, and cache stats."""
+    """Check login, WBI, FFmpeg, cache, local FTS5 vault, offline ASR, and OS-specific repair hints."""
     try:
         return _to_json(await _client.doctor())
     except Exception as exc:

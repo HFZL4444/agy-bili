@@ -3,7 +3,9 @@
 **100% Read-Only, Transcript-First Bilibili Reader Plugin & MCP Server for Google Antigravity, Claude Code, and Codex**
 
 [![CI](https://github.com/HFZL4444/agy-bili/actions/workflows/ci.yml/badge.svg)](https://github.com/HFZL4444/agy-bili/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/agy-bili)](https://pypi.org/project/agy-bili/)
 [![Release](https://img.shields.io/github/v/release/HFZL4444/agy-bili)](https://github.com/HFZL4444/agy-bili/releases)
+[![Glama MCP](https://glama.ai/mcp/servers/HFZL4444/agy-bili/badges/score.svg)](https://glama.ai/mcp/servers/HFZL4444/agy-bili)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 English | [简体中文](README.zh-CN.md)
@@ -20,12 +22,12 @@ Sending a `b23.tv` or `bilibili.com` link to an AI coding agent normally hits th
 - **Multi-Part Course & Collection Knowledge Engine (`bili_series`)**: Parses single-BV multi-part courses (`?p=1..N`), UP collections (`ugc_season` / `collectiondetail` / `lists?type=season`), and series playlists (`seriesdetail`). Supports low-token full outlines, rate-limited concurrent cross-part subtitle search (`Semaphore(4)` + cache reuse) pinpointing exact part & `MM:SS` timestamp hits, and one-click batch Obsidian export (`00_课程总目录.md` with `[[wikilinks]]`).
 - **Hot & Latest Comments Radar (`bili_comments`)**: Multi-page pagination up to 50 comments across pinned, `hot` (with automatic sub-reply hydration), and **`latest` chronological comments** so your agent catches real-world feedback like "this tutorial stopped working last week".
 - **Native Antigravity Visual Sidebar (`sidecars/bili_pane/`) & Local Web UI (`agy-bili ui`)**: Open `[AGY Bili](sidecar://agy-bili/bili_pane/)` right inside Antigravity's Auxiliary Pane to scan the QR login code visually, browse Watch History / Watch Later / Favorites cards, inspect official AI summaries and latest comment gotchas, preview 6-frame storyboards, and export Obsidian notes—zero Node.js dependencies, loopback `127.0.0.1` + CSRF token guard.
-- **On-Demand FFmpeg Danmaku-Peak Storyboards, Uniform Grids, Keyframes, Audio & Clips (`bili_media`)**:
-  - `mode="peaks"`: Computes a 10-second danmaku density curve (boosting study/highlight cues like 截图 / 记笔记 / 总结 / 高能), HTTP Range-Seeks straight to the top 6 well-spaced peak moments, stamps rank + danmaku count pills, and stitches them into **one ~130 KB highlight contact sheet** alongside sample danmaku.
-  - `mode="storyboard"`: Captures 6 evenly spaced frames via HTTP Range-Seek, stamps `MM:SS` labels, and stitches them into **one compact ~130 KB contact-sheet JPG** so an agent can visually scan a whole video in a single image call.
-  - `mode="frames"`: HTTP Range-Seeks directly to exact timestamps (e.g. `["03:20", "08:45"]`) without downloading the entire video.
-  - `mode="audio"`: Extracts a lightweight `.m4a` track when a video has no subtitles—Antigravity's native `read_file` can listen directly without installing local Whisper.
-  - `mode="clip"`: Extracts a short segment (`<= 120s`) for native video viewing.
+- **On-Demand Patch-Aligned Slide/Peak Storyboards, Keyframes, Audio & Optional Local ASR (`bili_media`)**:
+  - `mode="slides"`: Oversamples via HTTP Range-Seek, filters dark/blank transitions and near-duplicate frames via perceptual dHash, and composes distinct PPT/code/build slides into **one 32px patch-aligned contact sheet**—solving no-subtitle slide videos without burning weekly vision quotas.
+  - `mode="peaks"`: Computes a 10-second danmaku density curve (boosting study/highlight cues like 截图 / 记笔记 / 总结 / 高能) and packs Top-1/Top-2 hero tiles larger than secondary tiles on a **32px patch-aligned, 2px-seamed weighted sheet**.
+  - `mode="storyboard"` / `mode="frames"` / `mode="clip"` / `mode="audio"` (with optional `transcribe="local"` auto-detecting installed `faster-whisper` or `whisper-cli`, zero forced heavy dependencies).
+- **Local SQLite FTS5 Knowledge Vault (`bili_list(source="vault")` / `agy-bili vault`)**: Zero-dependency offline index (`~/.agy-bili/vault.db`) with CJK bigram + English BM25 search across every video, subtitle, dynamic, and favorited item you've inspected—milliseconds recall returning compact Top-K hits only (toggle via `AGY_BILI_VAULT=0`).
+- **UP Space Radar, Bangumi Read-Only & Prompt-Injection Defense**: Auto-routes `space.bilibili.com/<mid>` (recent uploads, collections, dynamics) and `bangumi/play/ep|ss` (public synopsis & reviews, zero DRM bypass). External text is marked `untrusted_content: true`, FFmpeg streams enforce strict CDN/protocol allowlists, and `scripts/guard_publish.py` enforces an ultra-lean `<=2.8 KB` total MCP schema budget.
 - **Read-Only Discovery & Zero-Copy History (`bili_search`, `bili_list`, `agy-bili note`)**:
   - Search Bilibili videos by keyword (`relevance` / `latest` / `views` / `favorites`).
   - Pull your **Watch History (`history`)** ("summarize the video I just watched on Bilibili!"), **Watch Later (`toview`)**, **Favorites (`fav`)**, or any **UP uploader's (`user`)** recent uploads.
@@ -111,6 +113,12 @@ Or if installed via `pip install agy-bili`, set `"command": "agy-bili-mcp"` (and
 
 - Credentials stay strictly on your local machine in `~/.agy-bili/login-state.json`. Never commit or share this file.
 - `agy-bili` only accesses public video endpoints and content visible to your own authorized session. It does not bypass DRM, paywalls, or anti-bot challenges. Intended strictly for personal study and research.
+
+## Glama MCP Directory
+
+Browse `agy-bili`'s tools, quality score, and test it online with [MCP Inspector](https://glama.ai/mcp/inspector) on the [Glama MCP server listing](https://glama.ai/mcp/servers/HFZL4444/agy-bili).
+
+[![agy-bili MCP server](https://glama.ai/mcp/servers/HFZL4444/agy-bili/badges/card.svg)](https://glama.ai/mcp/servers/HFZL4444/agy-bili)
 
 ## Development
 

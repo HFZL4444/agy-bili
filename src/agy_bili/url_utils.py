@@ -30,6 +30,10 @@ _SPACE_LISTS_RE = re.compile(r"space\.bilibili\.com/(\d+)/lists/(\d+)")
 _SPACE_CHANNEL_RE = re.compile(
     r"space\.bilibili\.com/(\d+)/channel/(collectiondetail|seriesdetail)"
 )
+_BANGUMI_URL_RE = re.compile(r"bilibili\.com/bangumi/play/(ep|ss)(\d+)", re.IGNORECASE)
+_SPACE_HOME_RE = re.compile(
+    r"space\.bilibili\.com/(\d+)(?:/(?:video|dynamic|article)?)?(?:[?#].*)?$"
+)
 
 
 def strip_html_tags(text: str) -> str:
@@ -94,11 +98,26 @@ class SeriesTarget:
 
 
 @dataclass(slots=True)
+class BangumiTarget:
+    kind: Literal["ep", "ss"]
+    target_id: int
+    resolved_url: str = ""
+
+
+@dataclass(slots=True)
+class SpaceTarget:
+    mid: int
+    resolved_url: str = ""
+
+
+@dataclass(slots=True)
 class ResolvedTarget:
-    kind: Literal["video", "opus", "article", "season", "series"]
+    kind: Literal["video", "opus", "article", "season", "series", "bangumi", "space"]
     video: VideoTarget | None = None
     post: PostTarget | None = None
     series: SeriesTarget | None = None
+    bangumi: BangumiTarget | None = None
+    space: SpaceTarget | None = None
     resolved_url: str = ""
 
 
@@ -274,14 +293,45 @@ def parse_video_id_sync(url_or_id: str, *, page_override: int | None = None) -> 
     return VideoTarget(page=page, start_time=start_time, resolved_url=extracted)
 
 
+def parse_bangumi_target_sync(url_or_id: str) -> BangumiTarget | None:
+    """Parse a Bilibili Bangumi (`ep`/`ss`) URL without network calls."""
+    extracted = extract_url_from_text(url_or_id)
+    m = _BANGUMI_URL_RE.search(extracted)
+    if m:
+        kind = "ep" if m.group(1).lower() == "ep" else "ss"
+        return BangumiTarget(kind=kind, target_id=int(m.group(2)), resolved_url=extracted)
+    return None
+
+
+def parse_space_target_sync(url_or_id: str) -> SpaceTarget | None:
+    """Parse an UP uploader's space URL (`space.bilibili.com/<mid>`) excluding lists/favlists."""
+    extracted = extract_url_from_text(url_or_id)
+    if not extracted.startswith(("http://", "https://")):
+        return None
+    if any(seg in extracted for seg in ("/lists/", "/channel/", "favlist")):
+        return None
+    m = _SPACE_HOME_RE.search(extracted)
+    if m:
+        return SpaceTarget(mid=int(m.group(1)), resolved_url=extracted)
+    return None
+
+
 def _match_any_sync(url_or_id: str, *, page_override: int | None = None) -> ResolvedTarget | None:
     post = parse_post_target_sync(url_or_id)
     if post is not None:
         return ResolvedTarget(kind=post.kind, post=post, resolved_url=post.resolved_url)
 
+    bangumi = parse_bangumi_target_sync(url_or_id)
+    if bangumi is not None:
+        return ResolvedTarget(kind="bangumi", bangumi=bangumi, resolved_url=bangumi.resolved_url)
+
     series = parse_series_target_sync(url_or_id)
     if series is not None and series.kind in ("season", "series"):
         return ResolvedTarget(kind=series.kind, series=series, resolved_url=series.resolved_url)
+
+    space = parse_space_target_sync(url_or_id)
+    if space is not None:
+        return ResolvedTarget(kind="space", space=space, resolved_url=space.resolved_url)
 
     video = parse_video_id_sync(url_or_id, page_override=page_override)
     if video.bvid or video.aid:
