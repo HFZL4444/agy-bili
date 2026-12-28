@@ -59,7 +59,7 @@ def _is_allowed_origin(origin: str) -> bool:
     low = origin.strip().lower()
     if low == "null":
         return True
-    if low.startswith(("vscode-webview://", "antigravity://", "sidecar://")):
+    if low.startswith(("vscode-webview://", "antigravity://", "sidecar://", "plugin://")):
         return True
     parsed = urlparse(low)
     return parsed.hostname in ("127.0.0.1", "localhost", "::1")
@@ -105,13 +105,16 @@ class SidecarApp:
         self.index_html_path = index_html_path or _default_index_html_path()
         self.runner = _AsyncRunner()
 
-        self.generated_token = side_token or secrets.token_hex(32)
         env_tokens = [
             os.environ.get("ANTIGRAVITY_SIDECAR_UI_TOKEN", "").strip(),
             os.environ.get("ANTIGRAVITY_SIDECAR_AUTH_TOKEN", "").strip(),
             os.environ.get("ANTIGRAVITY_SIDECAR_WEB_TOKEN", "").strip(),
         ]
-        self.valid_tokens = [t for t in [self.generated_token, *env_tokens] if t]
+        active_env_tokens = [t for t in env_tokens if t]
+        self.generated_token = side_token or (
+            active_env_tokens[0] if active_env_tokens else secrets.token_hex(32)
+        )
+        self.valid_tokens = list(dict.fromkeys([self.generated_token, *active_env_tokens]))
 
         if port is not None:
             listen_port = int(port)
