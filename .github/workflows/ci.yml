@@ -36,3 +36,6 @@ jobs:
 
       - name: Run publish & token-budget guard
         run: python scripts/guard_publish.py
+
+      - name: Run token, memory & latency self-check
+        run: python scripts/bench_release.py --strict

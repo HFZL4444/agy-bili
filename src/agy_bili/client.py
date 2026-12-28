@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from PIL import Image
 
 from agy_bili.asr_fallback import detect_local_asr, transcribe_audio_local
 from agy_bili.auth import (
@@ -47,6 +46,7 @@ from agy_bili.url_utils import (
     parse_media_id,
     parse_mid,
     parse_timestamp,
+    parse_video_id_sync,
     resolve_any_target,
     resolve_video_target,
     strip_html_tags,
@@ -56,7 +56,15 @@ from agy_bili.wbi import WbiKeyStore, sign_wbi_params
 
 _CACHE_TTL_SEC = 3600
 _MEDIA_TTL_SEC = 7 * 86400
+_CLEANUP_INTERVAL_SEC = 600.0
+_MEM_CACHE_MAX_ITEMS = 4
+_MEM_CACHE_TTL_SEC = 300.0
 _MAX_DESC_CHARS = 1500
+
+
+def _is_shortlink(url_or_id: str) -> bool:
+    low = (url_or_id or "").lower()
+    return "b23.tv" in low or "bili2233.cn" in low
 
 
 def _fmt_unix(ts: int | float | None) -> str:
@@ -138,29 +146,55 @@ class BiliClient:
         self.media_dir = self.data_dir / "media"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.media_dir.mkdir(parents=True, exist_ok=True)
+        self._last_cleanup_ts: float = 0.0
+        self._mem_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
     def _read_cache(self, key: str) -> dict[str, Any] | None:
+        now = time.time()
+        hit = self._mem_cache.get(key)
+        if hit is not None:
+            ts, data = hit
+            if (now - ts) < _MEM_CACHE_TTL_SEC:
+                return data
+            self._mem_cache.pop(key, None)
+
         p = self.cache_dir / f"{key}.json"
         if not p.is_file():
             return None
         try:
             payload = json.loads(p.read_text(encoding="utf-8"))
-            if (time.time() - float(payload.get("_cached_at", 0))) < _CACHE_TTL_SEC:
-                return payload.get("data")
+            if (now - float(payload.get("_cached_at", 0))) < _CACHE_TTL_SEC:
+                data = payload.get("data")
+                if isinstance(data, dict):
+                    self._put_mem_cache(key, data, now)
+                return data
         except Exception:
             return None
         return None
 
+    def _put_mem_cache(self, key: str, data: dict[str, Any], now: float | None = None) -> None:
+        ts = time.time() if now is None else now
+        if key in self._mem_cache:
+            self._mem_cache.pop(key, None)
+        elif len(self._mem_cache) >= _MEM_CACHE_MAX_ITEMS:
+            oldest_key = next(iter(self._mem_cache))
+            self._mem_cache.pop(oldest_key, None)
+        self._mem_cache[key] = (ts, data)
+
     def _write_cache(self, key: str, data: dict[str, Any]) -> None:
+        now = time.time()
+        self._put_mem_cache(key, data, now)
         p = self.cache_dir / f"{key}.json"
         p.write_text(
-            json.dumps({"_cached_at": time.time(), "data": data}, ensure_ascii=False),
+            json.dumps({"_cached_at": now, "data": data}, ensure_ascii=False, separators=(",", ":")),
             encoding="utf-8",
         )
 
     def cleanup_storage(self, *, max_age_sec: float = _MEDIA_TTL_SEC, force_all: bool = False) -> dict[str, Any]:
         """Remove expired (or all) cached metadata and extracted FFmpeg media files."""
         now = time.time()
+        if force_all:
+            self._mem_cache.clear()
         removed_files = 0
         freed_bytes = 0
 
@@ -213,6 +247,12 @@ class BiliClient:
             data = resp.json()
         return data
 
+    def _maybe_cleanup_storage(self) -> None:
+        now = time.time()
+        if (now - self._last_cleanup_ts) >= _CLEANUP_INTERVAL_SEC:
+            self._last_cleanup_ts = now
+            self.cleanup_storage()
+
     async def fetch_video_bundle(
         self,
         url_or_id: str,
@@ -222,9 +262,21 @@ class BiliClient:
         refresh_cache: bool = False,
     ) -> dict[str, Any]:
         """Fetch and cache video metadata, chapters, and complete subtitle cues."""
-        self.cleanup_storage()
-        state, refresh_info = await self.auth.ensure_fresh_session()
         lang_tag = f"_{lang.strip().lower()}" if lang and lang.strip() else ""
+
+        # Zero-HTTP, zero-scan fast path for direct BV/av URLs hitting warm disk cache
+        if not refresh_cache and not _is_shortlink(url_or_id):
+            direct = parse_video_id_sync(url_or_id, page_override=page)
+            if direct.bvid or direct.aid:
+                cache_id = f"video_{direct.bvid or direct.aid}_p{direct.page}{lang_tag}"
+                cached = self._read_cache(cache_id)
+                if cached is not None:
+                    local_state = self.auth.load_state()
+                    if cached.get("logged_in") or not local_state.is_logged_in:
+                        return cached
+
+        self._maybe_cleanup_storage()
+        state, refresh_info = await self.auth.ensure_fresh_session()
         async with await self._build_authed_client(state, timeout=20.0) as client:
             target = await resolve_video_target(url_or_id, page_override=page, client=client)
             cache_id = f"video_{target.bvid or target.aid}_p{target.page}{lang_tag}"
@@ -257,102 +309,114 @@ class BiliClient:
             selected_part = pages_raw[part_idx] if pages_raw else {}
             cid = int(selected_part.get("cid") or v.get("cid"))
             part_duration = int(selected_part.get("duration") or v.get("duration") or 0)
+            owner_mid = int((v.get("owner") or {}).get("mid") or 0)
 
-            # Fetch player/wbi/v2 for chapters and subtitles
-            chapters: list[dict[str, Any]] = []
-            cues_raw: list[dict[str, Any]] = []
-            subtitle_source = "none"
-            subtitle_tracks: list[str] = []
-            subtitle_note = ""
-
+            # Pre-warm WBI keys once before parallel player/v2 + conclusion/get calls
             try:
-                p2 = await self._wbi_get(
-                    client,
-                    "https://api.bilibili.com/x/player/wbi/v2",
-                    {"bvid": bvid, "cid": cid, "aid": aid},
-                )
-                p2_data = p2.get("data") or {}
+                await self.wbi.get_keys(client)
+            except Exception:
+                pass
 
-                for vp in p2_data.get("view_points") or []:
-                    chapters.append(
-                        {
-                            "from": float(vp.get("from") or 0),
-                            "to": float(vp.get("to") or 0),
-                            "time": format_timestamp(float(vp.get("from") or 0)),
-                            "title": str(vp.get("content") or ""),
-                        }
+            async def _fetch_player_and_subs() -> tuple[
+                list[dict[str, Any]], list[dict[str, Any]], str, list[str], str
+            ]:
+                chaps: list[dict[str, Any]] = []
+                cues_out: list[dict[str, Any]] = []
+                sub_src = "none"
+                sub_tracks: list[str] = []
+                sub_note = ""
+                try:
+                    p2 = await self._wbi_get(
+                        client,
+                        "https://api.bilibili.com/x/player/wbi/v2",
+                        {"bvid": bvid, "cid": cid, "aid": aid},
                     )
+                    p2_data = p2.get("data") or {}
 
-                subs = ((p2_data.get("subtitle") or {}).get("subtitles")) or []
-                subtitle_tracks = [
-                    f"{s.get('lan')} ({s.get('lan_doc')})" for s in subs if s.get("lan")
-                ]
-                chosen = _select_best_subtitle(subs, preferred_lang=lang)
-                if chosen and chosen.get("subtitle_url"):
-                    sub_url = str(chosen["subtitle_url"])
-                    if sub_url.startswith("//"):
-                        sub_url = "https:" + sub_url
-                    sub_resp = await client.get(sub_url)
-                    sub_resp.raise_for_status()
-                    body = sub_resp.json().get("body") or []
-                    for item in body:
-                        text = str(item.get("content") or "").strip()
-                        if text:
-                            cues_raw.append(
-                                {
-                                    "start": float(item.get("from") or 0.0),
-                                    "end": float(item.get("to") or 0.0),
-                                    "text": text,
-                                }
-                            )
-                    subtitle_source = f"{chosen.get('lan')} ({chosen.get('lan_doc')})"
-                elif not state.is_logged_in:
-                    subtitle_note = (
-                        "No anonymous subtitles returned. Bilibili restricts AI subtitles (ai-zh) "
-                        "to logged-in accounts — run bili_login(action='start') once to unlock."
-                    )
-                else:
-                    subtitle_note = (
-                        "This video has no CC or AI subtitles on Bilibili. Use bili_media(mode='audio') "
-                        "to download a lightweight audio track for direct listening."
-                    )
-            except Exception as exc:
-                subtitle_note = f"Subtitle fetch warning: {exc}"
-
-            # Fetch official Bilibili AI summary/outline when available (fail-safe)
-            ai_summary: dict[str, Any] | None = None
-            try:
-                owner_mid = int((v.get("owner") or {}).get("mid") or 0)
-                ai_res = await self._wbi_get(
-                    client,
-                    "https://api.bilibili.com/x/web-interface/view/conclusion/get",
-                    {"bvid": bvid, "cid": cid, "up_mid": owner_mid},
-                )
-                ai_data = ai_res.get("data") or {}
-                if ai_res.get("code") == 0 and ai_data.get("code") == 0:
-                    mr = ai_data.get("model_result") or {}
-                    summary_text = str(mr.get("summary") or "").strip()
-                    outlines: list[dict[str, Any]] = []
-                    for sec_item in mr.get("outline") or []:
-                        pts = [
+                    for vp in p2_data.get("view_points") or []:
+                        chaps.append(
                             {
-                                "time": format_timestamp(float(pt.get("timestamp") or 0)),
-                                "content": str(pt.get("content") or "").strip(),
-                            }
-                            for pt in (sec_item.get("part_outline") or [])
-                            if str(pt.get("content") or "").strip()
-                        ]
-                        outlines.append(
-                            {
-                                "title": str(sec_item.get("title") or "").strip(),
-                                "time": format_timestamp(float(sec_item.get("timestamp") or 0)),
-                                "points": pts,
+                                "from": float(vp.get("from") or 0),
+                                "to": float(vp.get("to") or 0),
+                                "time": format_timestamp(float(vp.get("from") or 0)),
+                                "title": str(vp.get("content") or ""),
                             }
                         )
-                    if summary_text or outlines:
-                        ai_summary = {"summary": summary_text, "outline": outlines}
-            except Exception:
-                ai_summary = None
+
+                    subs = ((p2_data.get("subtitle") or {}).get("subtitles")) or []
+                    sub_tracks = [
+                        f"{s.get('lan')} ({s.get('lan_doc')})" for s in subs if s.get("lan")
+                    ]
+                    chosen = _select_best_subtitle(subs, preferred_lang=lang)
+                    if chosen and chosen.get("subtitle_url"):
+                        sub_url = str(chosen["subtitle_url"])
+                        if sub_url.startswith("//"):
+                            sub_url = "https:" + sub_url
+                        sub_resp = await client.get(sub_url)
+                        sub_resp.raise_for_status()
+                        body = sub_resp.json().get("body") or []
+                        for item in body:
+                            text = str(item.get("content") or "").strip()
+                            if text:
+                                cues_out.append(
+                                    {
+                                        "start": float(item.get("from") or 0.0),
+                                        "end": float(item.get("to") or 0.0),
+                                        "text": text,
+                                    }
+                                )
+                        sub_src = f"{chosen.get('lan')} ({chosen.get('lan_doc')})"
+                    elif not state.is_logged_in:
+                        sub_note = (
+                            "No anonymous subtitles returned. Bilibili restricts AI subtitles (ai-zh) "
+                            "to logged-in accounts — run bili_login(action='start') once to unlock."
+                        )
+                    else:
+                        sub_note = (
+                            "This video has no CC or AI subtitles on Bilibili. Use bili_media(mode='audio') "
+                            "to download a lightweight audio track for direct listening."
+                        )
+                except Exception as exc:
+                    sub_note = f"Subtitle fetch warning: {exc}"
+                return chaps, cues_out, sub_src, sub_tracks, sub_note
+
+            async def _fetch_ai_summary() -> dict[str, Any] | None:
+                try:
+                    ai_res = await self._wbi_get(
+                        client,
+                        "https://api.bilibili.com/x/web-interface/view/conclusion/get",
+                        {"bvid": bvid, "cid": cid, "up_mid": owner_mid},
+                    )
+                    ai_data = ai_res.get("data") or {}
+                    if ai_res.get("code") == 0 and ai_data.get("code") == 0:
+                        mr = ai_data.get("model_result") or {}
+                        summary_text = str(mr.get("summary") or "").strip()
+                        outlines: list[dict[str, Any]] = []
+                        for sec_item in mr.get("outline") or []:
+                            pts = [
+                                {
+                                    "time": format_timestamp(float(pt.get("timestamp") or 0)),
+                                    "content": str(pt.get("content") or "").strip(),
+                                }
+                                for pt in (sec_item.get("part_outline") or [])
+                                if str(pt.get("content") or "").strip()
+                            ]
+                            outlines.append(
+                                {
+                                    "title": str(sec_item.get("title") or "").strip(),
+                                    "time": format_timestamp(float(sec_item.get("timestamp") or 0)),
+                                    "points": pts,
+                                }
+                            )
+                        if summary_text or outlines:
+                            return {"summary": summary_text, "outline": outlines}
+                except Exception:
+                    return None
+                return None
+
+            (chapters, cues_raw, subtitle_source, subtitle_tracks, subtitle_note), ai_summary = (
+                await asyncio.gather(_fetch_player_and_subs(), _fetch_ai_summary())
+            )
 
             raw_desc = str(v.get("desc") or "").strip()
             if len(raw_desc) > _MAX_DESC_CHARS:
@@ -435,9 +499,12 @@ class BiliClient:
         refresh_cache: bool = False,
     ) -> dict[str, Any]:
         """Extract video metadata/transcript, or auto-route Bilibili dynamic/Opus, column article, or collection."""
-        state, _ = await self.auth.ensure_fresh_session()
-        async with await self._build_authed_client(state, timeout=15.0) as client:
-            resolved = await resolve_any_target(url_or_id, page_override=page, client=client)
+        if _is_shortlink(url_or_id):
+            state, _ = await self.auth.ensure_fresh_session()
+            async with await self._build_authed_client(state, timeout=15.0) as client:
+                resolved = await resolve_any_target(url_or_id, page_override=page, client=client)
+        else:
+            resolved = await resolve_any_target(url_or_id, page_override=page, client=None)
 
         if resolved.kind in ("opus", "article") and resolved.post is not None:
             post = await fetch_opus_post(
@@ -487,6 +554,21 @@ class BiliClient:
             window_sec=window_sec,
             query=query,
         )
+
+        if cursor > 0 and not overview and not query and at_sec is None:
+            # Slim continuation envelope avoids re-sending heavy metadata on follow-up pages
+            return {
+                "content_type": "video",
+                "bvid": bundle.get("bvid"),
+                "title": bundle.get("title"),
+                "part": bundle.get("part"),
+                "total_parts": bundle.get("total_parts"),
+                "url": bundle.get("url"),
+                "subtitle_source": bundle.get("subtitle_source"),
+                "untrusted_content": True,
+                "metadata_omitted": "cursor>0",
+                "transcript": transcript_slice,
+            }
 
         out = {k: v for k, v in bundle.items() if k != "cues"}
         out.setdefault("content_type", "video")
@@ -1125,6 +1207,9 @@ class BiliClient:
             if not tile_paths:
                 raise RuntimeError(f"FFmpeg failed to capture any frames for mode={mode!r}.")
 
+            from PIL import Image
+
+            all_sheet_tiles: list[SheetTile] = []
             sheet_tiles: list[SheetTile] = []
             try:
                 for orig_idx, sec, p in tile_paths:
@@ -1144,15 +1229,16 @@ class BiliClient:
                         label = format_timestamp(sec)
                         accent = False
                         prio = 0.0
-                    sheet_tiles.append(
+                    all_sheet_tiles.append(
                         SheetTile(seconds=sec, label=label, image=rgb, priority=prio, accent=accent)
                     )
 
-                sampled_candidates = len(sheet_tiles)
-                if mode == "slides":
-                    sheet_tiles = select_distinct_slide_tiles(
-                        sheet_tiles, target_count=tile_count
-                    )
+                sampled_candidates = len(all_sheet_tiles)
+                sheet_tiles = (
+                    select_distinct_slide_tiles(all_sheet_tiles, target_count=tile_count)
+                    if mode == "slides"
+                    else list(all_sheet_tiles)
+                )
 
                 out_grid = (
                     out_dir / f"peaks_{len(sheet_tiles)}x.jpg"
@@ -1168,6 +1254,11 @@ class BiliClient:
                     sheet_tiles, out_grid, layout=layout_mode
                 )
             finally:
+                for tile in all_sheet_tiles:
+                    try:
+                        tile.image.close()
+                    except Exception:
+                        pass
                 for _, _, p in tile_paths:
                     try:
                         p.unlink()

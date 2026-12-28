@@ -217,3 +217,56 @@ def test_local_asr_probe_and_sidecar_vault_endpoints(tmp_path: Path) -> None:
     finally:
         app.close()
         thread.join(timeout=2.0)
+
+
+async def test_compact_mcp_wire_json_and_slim_followup_page(tmp_path: Path) -> None:
+    from agy_bili.mcp_server import _to_json
+
+    client = BiliClient(data_dir=tmp_path)
+    cues = [
+        {"start": float(i * 5), "end": float(i * 5 + 4), "text": f"第{i}段课程内容测试，用于验证分页省流与紧凑载荷。"}
+        for i in range(120)
+    ]
+    bundle = {
+        "content_type": "video",
+        "bvid": "BV1Slim00001",
+        "aid": 1001,
+        "cid": 2002,
+        "url": "https://www.bilibili.com/video/BV1Slim00001/?p=1",
+        "title": "分页省流测试课程",
+        "uploader": "tester",
+        "uploader_mid": 1,
+        "pubdate": "2026-12-28 12:00",
+        "duration_sec": 600,
+        "duration_text": "10:00",
+        "part": 1,
+        "total_parts": 1,
+        "part_title": "分页省流测试课程",
+        "pages": [{"page": 1, "part": "分页省流测试课程", "duration": "10:00"}],
+        "ugc_season": None,
+        "desc": "较长的课程简介内容" * 20,
+        "stats": {"view": 100, "like": 10, "coin": 5, "favorite": 8, "share": 1, "reply": 2, "danmaku": 3},
+        "chapters": [],
+        "ai_summary": None,
+        "subtitle_source": "ai-zh",
+        "subtitle_tracks": ["ai-zh"],
+        "subtitle_note": "",
+        "cues": cues,
+        "logged_in": True,
+        "session_refresh": {"checked": True, "refreshed": False},
+    }
+    client._write_cache("video_BV1Slim00001_p1", bundle)
+
+    p0 = await client.extract_video("BV1Slim00001", cursor=0, max_chars=400)
+    wire_p0 = _to_json(p0)
+    parsed_p0 = json.loads(wire_p0)
+    assert "\n" not in wire_p0
+    assert "ugc_season" not in parsed_p0
+    assert "session_refresh" not in parsed_p0
+    assert "pages" not in parsed_p0  # single-part redundant array pruned
+
+    next_cur = int(p0["transcript"]["next_cursor"])
+    p1 = await client.extract_video("BV1Slim00001", cursor=next_cur, max_chars=400)
+    assert p1.get("metadata_omitted") == "cursor>0"
+    assert "desc" not in p1 and "stats" not in p1
+    assert p1["transcript"]["start_cue"] == next_cur

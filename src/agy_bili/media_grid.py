@@ -13,10 +13,11 @@ import ipaddress
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
 
-from PIL import Image, ImageDraw, ImageOps, ImageStat
+if TYPE_CHECKING:
+    from PIL import Image, ImageDraw
 
 _PATCH_SIZE = 32
 _SEAM_PX = 2
@@ -94,16 +95,29 @@ def align_patch(value: int, patch: int = _PATCH_SIZE) -> int:
     return max(p, int(round(value / float(p))) * p)
 
 
-def compute_dhash(img: Image.Image, hash_size: int = 8) -> int:
-    """Compute a 64-bit difference hash (dHash) for fast near-duplicate frame detection."""
-    gray = img.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.BILINEAR)
-    pixels = gray.tobytes()
+def _dhash_from_gray(gray: Image.Image, hash_size: int = 8) -> int:
+    from PIL import Image
+
+    small = gray.resize((hash_size + 1, hash_size), Image.Resampling.BILINEAR)
+    try:
+        pixels = small.tobytes()
+    finally:
+        small.close()
     bits = 0
     for row in range(hash_size):
         row_start = row * (hash_size + 1)
         for col in range(hash_size):
             bits = (bits << 1) | (1 if pixels[row_start + col] > pixels[row_start + col + 1] else 0)
     return bits
+
+
+def compute_dhash(img: Image.Image, hash_size: int = 8) -> int:
+    """Compute a 64-bit difference hash (dHash) for fast near-duplicate frame detection."""
+    gray = img.convert("L")
+    try:
+        return _dhash_from_gray(gray, hash_size=hash_size)
+    finally:
+        gray.close()
 
 
 def hamming_distance(a: int, b: int) -> int:
@@ -113,9 +127,15 @@ def hamming_distance(a: int, b: int) -> int:
 
 def is_dark_or_blank(img: Image.Image) -> bool:
     """Return True if a frame is mostly black/solid transition with very low visual information."""
-    stat = ImageStat.Stat(img.convert("L"))
-    mean_luma = float(stat.mean[0])
-    std_luma = float(stat.stddev[0])
+    from PIL import ImageStat
+
+    gray = img.convert("L")
+    try:
+        stat = ImageStat.Stat(gray)
+        mean_luma = float(stat.mean[0])
+        std_luma = float(stat.stddev[0])
+    finally:
+        gray.close()
     return (mean_luma < 14.0 and std_luma < 12.0) or std_luma < 6.0
 
 
@@ -138,17 +158,27 @@ def select_distinct_slide_tiles(
     if not candidates:
         return []
 
+    from PIL import ImageStat
+
     filtered: list[tuple[SheetTile, int, float]] = []
+    fallback: list[tuple[SheetTile, int, float]] = []
     for tile in candidates:
-        if is_dark_or_blank(tile.image):
+        gray = tile.image.convert("L")
+        try:
+            stat = ImageStat.Stat(gray)
+            mean_luma = float(stat.mean[0])
+            std_luma = float(stat.stddev[0])
+            dh = _dhash_from_gray(gray)
+        finally:
+            gray.close()
+        fallback.append((tile, dh, max(std_luma, 10.0)))
+        if (mean_luma < 14.0 and std_luma < 12.0) or std_luma < 6.0:
             continue
-        dh = compute_dhash(tile.image)
-        std = float(ImageStat.Stat(tile.image.convert("L")).stddev[0])
-        filtered.append((tile, dh, std))
+        filtered.append((tile, dh, std_luma))
 
     # Fallback if every frame was dark
     if not filtered:
-        filtered = [(t, compute_dhash(t.image), 10.0) for t in candidates]
+        filtered = fallback
 
     # Greedy deduplication in chronological order; keep transitions with meaningful visual change
     unique: list[tuple[SheetTile, int, float]] = []
@@ -194,9 +224,17 @@ def _paste_fitted(
     tile: SheetTile,
     box: tuple[int, int, int, int],
 ) -> None:
+    from PIL import Image, ImageOps
+
     x, y, w, h = box
-    fitted = ImageOps.fit(tile.image.convert("RGB"), (w, h), method=Image.Resampling.LANCZOS)
-    canvas.paste(fitted, (x, y))
+    src = tile.image if tile.image.mode == "RGB" else tile.image.convert("RGB")
+    fitted = ImageOps.fit(src, (w, h), method=Image.Resampling.LANCZOS)
+    try:
+        canvas.paste(fitted, (x, y))
+    finally:
+        fitted.close()
+        if src is not tile.image:
+            src.close()
     pill_bg = (159, 18, 57) if tile.accent else (15, 23, 42)
     box_w = min(w - 10, max(54, len(tile.label) * 7 + 14))
     draw.rectangle([x + 5, y + 5, x + 5 + box_w, y + 25], fill=pill_bg)
@@ -216,6 +254,8 @@ def build_contact_sheet(
     """Compose a patch-aligned, 2px-seamed contact sheet JPG optimized for low vision tokens."""
     if not tiles:
         raise ValueError("Cannot build contact sheet from empty tile list.")
+
+    from PIL import Image, ImageDraw
 
     n = len(tiles)
     canvas_w = align_patch(min(max_width, 1280), patch)
@@ -243,22 +283,28 @@ def build_contact_sheet(
             hero_h = max(128, hero_h + delta_h)
 
         canvas = Image.new("RGB", (canvas_w, canvas_h), _BG_COLOR)
-        draw = ImageDraw.Draw(canvas)
+        try:
+            draw = ImageDraw.Draw(canvas)
 
-        for col_i, idx in enumerate(hero_idxs):
-            x = seam + col_i * (hero_w + seam)
-            y = seam
-            w = hero_w if col_i == 0 else (canvas_w - x - seam)
-            _paste_fitted(canvas, draw, tiles[idx], (x, y, w, hero_h))
+            for col_i, idx in enumerate(hero_idxs):
+                x = seam + col_i * (hero_w + seam)
+                y = seam
+                w = hero_w if col_i == 0 else (canvas_w - x - seam)
+                _paste_fitted(canvas, draw, tiles[idx], (x, y, w, hero_h))
 
-        y_base = seam + hero_h + seam
-        for pos, idx in enumerate(rest_idxs):
-            r_i, c_i = divmod(pos, sec_cols)
-            x = seam + c_i * (sec_w + seam)
-            y = y_base + r_i * (sec_h + seam)
-            w = sec_w if c_i < sec_cols - 1 else (canvas_w - x - seam)
-            h = sec_h if r_i < sec_rows - 1 else max(64, canvas_h - y - seam)
-            _paste_fitted(canvas, draw, tiles[idx], (x, y, w, h))
+            y_base = seam + hero_h + seam
+            for pos, idx in enumerate(rest_idxs):
+                r_i, c_i = divmod(pos, sec_cols)
+                x = seam + c_i * (sec_w + seam)
+                y = y_base + r_i * (sec_h + seam)
+                w = sec_w if c_i < sec_cols - 1 else (canvas_w - x - seam)
+                h = sec_h if r_i < sec_rows - 1 else max(64, canvas_h - y - seam)
+                _paste_fitted(canvas, draw, tiles[idx], (x, y, w, h))
+
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            canvas.save(output_path, format="JPEG", quality=quality, optimize=True)
+        finally:
+            canvas.close()
 
         grid_desc = f"weighted(2+{len(rest_idxs)})"
     else:
@@ -271,20 +317,24 @@ def build_contact_sheet(
         tile_h = max(96, (canvas_h - (rows + 1) * seam) // rows)
 
         canvas = Image.new("RGB", (canvas_w, canvas_h), _BG_COLOR)
-        draw = ImageDraw.Draw(canvas)
+        try:
+            draw = ImageDraw.Draw(canvas)
 
-        for pos, tile in enumerate(tiles):
-            r_i, c_i = divmod(pos, cols)
-            x = seam + c_i * (tile_w + seam)
-            y = seam + r_i * (tile_h + seam)
-            w = tile_w if c_i < cols - 1 else (canvas_w - x - seam)
-            h = tile_h if r_i < rows - 1 else max(64, canvas_h - y - seam)
-            _paste_fitted(canvas, draw, tile, (x, y, w, h))
+            for pos, tile in enumerate(tiles):
+                r_i, c_i = divmod(pos, cols)
+                x = seam + c_i * (tile_w + seam)
+                y = seam + r_i * (tile_h + seam)
+                w = tile_w if c_i < cols - 1 else (canvas_w - x - seam)
+                h = tile_h if r_i < rows - 1 else max(64, canvas_h - y - seam)
+                _paste_fitted(canvas, draw, tile, (x, y, w, h))
+
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            canvas.save(output_path, format="JPEG", quality=quality, optimize=True)
+        finally:
+            canvas.close()
 
         grid_desc = f"{cols}x{rows}"
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(output_path, format="JPEG", quality=quality, optimize=True)
     return {
         "path": str(output_path),
         "bytes": output_path.stat().st_size,

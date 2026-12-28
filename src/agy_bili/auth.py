@@ -11,9 +11,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import qrcode
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -86,6 +83,9 @@ def make_httpx_client(
 
 def compute_correspond_path(timestamp_ms: int | None = None) -> str:
     """Compute Bilibili's RSA-OAEP-SHA256 CorrespondPath for cookie refresh."""
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+
     ts = int(time.time() * 1000) if timestamp_ms is None else int(timestamp_ms)
     pub_key = serialization.load_pem_public_key(_BILI_REFRESH_PUBLIC_KEY_PEM)
     plaintext = f"refresh_{ts}".encode()
@@ -302,11 +302,18 @@ class AuthManager:
         qr_url = str(payload["data"]["url"])
         qrcode_key = str(payload["data"]["qrcode_key"])
 
+        import qrcode
+
         qr = qrcode.QRCode(border=2, box_size=8)
         qr.add_data(qr_url)
         qr.make(fit=True)
         img = qr.make_image(fill_color="black", back_color="white")
         img.save(self.qr_image_path)
+        if hasattr(img, "close"):
+            try:
+                img.close()
+            except Exception:
+                pass
 
         matrix = qr.get_matrix()
         ascii_lines: list[str] = []

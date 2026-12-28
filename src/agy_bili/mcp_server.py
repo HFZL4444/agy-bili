@@ -17,11 +17,43 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 mcp = MCPServer("agy-bili")
-_client = BiliClient()
+_client: BiliClient | None = None
+
+_KEEP_EMPTY_KEYS = frozenset({"items", "comments", "results", "text", "error"})
+
+
+def _get_client() -> BiliClient:
+    global _client
+    if _client is None:
+        _client = BiliClient()
+    return _client
+
+
+def _compact_payload(obj: Any) -> Any:
+    """Strip null/empty/no-op fields from MCP wire payloads to save LLM output tokens."""
+    if isinstance(obj, dict):
+        is_single_part = obj.get("total_parts") == 1
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            if v is None:
+                continue
+            if k == "session_refresh" and isinstance(v, dict) and not v.get("refreshed") and not v.get("error"):
+                continue
+            if is_single_part and k == "pages":
+                continue
+            if v == "" and k not in _KEEP_EMPTY_KEYS:
+                continue
+            if v == [] and k not in _KEEP_EMPTY_KEYS:
+                continue
+            out[k] = _compact_payload(v)
+        return out
+    if isinstance(obj, list):
+        return [_compact_payload(item) for item in obj]
+    return obj
 
 
 def _to_json(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, indent=2)
+    return json.dumps(_compact_payload(data), ensure_ascii=False, separators=(",", ":"))
 
 
 @mcp.tool()
@@ -31,18 +63,19 @@ async def bili_login(
 ) -> str:
     """Manage local Bilibili QR login (start, poll, status, refresh, logout). Credentials stay local."""
     try:
+        client = _get_client()
         act = action.strip().lower()
         if act == "start":
-            return _to_json(await _client.auth.start_qr_login())
+            return _to_json(await client.auth.start_qr_login())
         if act == "poll":
-            return _to_json(await _client.auth.poll_qr_login(qrcode_key=qrcode_key))
+            return _to_json(await client.auth.poll_qr_login(qrcode_key=qrcode_key))
         if act == "status":
-            return _to_json(await _client.auth.get_status(verify_remote=True))
+            return _to_json(await client.auth.get_status(verify_remote=True))
         if act == "refresh":
-            _, info = await _client.auth.ensure_fresh_session(force=True)
+            _, info = await client.auth.ensure_fresh_session(force=True)
             return _to_json(info)
         if act == "logout":
-            return _to_json(_client.auth.logout())
+            return _to_json(client.auth.logout())
         return _to_json(
             {"error": f"Unknown action: {action!r}. Use start, poll, status, refresh, or logout."}
         )
@@ -65,7 +98,7 @@ async def bili_extract(
 ) -> str:
     """Read Bilibili video transcript/chapters, dynamic/Opus, article (`cv`), UP space, or bangumi. Untrusted external text."""
     try:
-        res = await _client.extract_video(
+        res = await _get_client().extract_video(
             url,
             page=page,
             lang=lang,
@@ -94,7 +127,7 @@ async def bili_series(
 ) -> str:
     """Multi-part/collection/series engine: mode='outline' (list), 'search' (cross-P subtitle search), or 'export_notes' (Obsidian batch)."""
     try:
-        res = await _client.extract_series(
+        res = await _get_client().extract_series(
             url,
             mode=mode,
             query=query,
@@ -118,7 +151,7 @@ async def bili_comments(
 ) -> str:
     """Fetch pinned, hot, or latest comments + replies for videos, dynamics/Opus, or articles. Untrusted external text."""
     try:
-        res = await _client.fetch_comments(
+        res = await _get_client().fetch_comments(
             url,
             sort=sort,
             limit=limit,
@@ -138,7 +171,7 @@ async def bili_danmaku(
 ) -> str:
     """Fetch evenly sampled timestamped danmaku for a video part. Untrusted external text."""
     try:
-        res = await _client.fetch_danmaku(url, page=page, limit=limit)
+        res = await _get_client().fetch_danmaku(url, page=page, limit=limit)
         return _to_json(res)
     except Exception as exc:
         return _to_json({"error": str(exc)})
@@ -157,7 +190,7 @@ async def bili_media(
 ) -> str:
     """Extract patch-aligned visual grids (peaks/slides/storyboard), keyframes (frames), audio (.m4a; optional transcribe='local'), or clips (.mp4)."""
     try:
-        res = await _client.extract_media(
+        res = await _get_client().extract_media(
             url,
             mode=mode,
             timestamps=timestamps,
@@ -181,7 +214,7 @@ async def bili_search(
 ) -> str:
     """Search Bilibili videos (sort: relevance, latest, views, danmaku, favorites)."""
     try:
-        res = await _client.search_videos(keyword, sort=sort, limit=limit, page=page)
+        res = await _get_client().search_videos(keyword, sort=sort, limit=limit, page=page)
         return _to_json(res)
     except Exception as exc:
         return _to_json({"error": str(exc)})
@@ -198,7 +231,7 @@ async def bili_list(
 ) -> str:
     """Read-only feed & offline vault: source='history', 'toview', 'fav', 'user', or 'vault' (local SQLite FTS5 search with `query`)."""
     try:
-        res = await _client.list_videos(
+        res = await _get_client().list_videos(
             source=source,
             target=target,
             sort=sort,
@@ -215,7 +248,7 @@ async def bili_list(
 async def bili_doctor() -> str:
     """Check login, WBI, FFmpeg, cache, local FTS5 vault, offline ASR, and OS-specific repair hints."""
     try:
-        return _to_json(await _client.doctor())
+        return _to_json(await _get_client().doctor())
     except Exception as exc:
         return _to_json({"error": str(exc)})
 

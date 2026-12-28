@@ -12,6 +12,7 @@ dist/
 login-state.json
 login-qr.png
 pending-qr.json
+.bench-history.jsonl
 *.mp4
 *.m4a
 *.mp3
