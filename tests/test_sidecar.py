@@ -22,6 +22,7 @@ def test_security_allowlists() -> None:
     assert _is_allowed_origin("")
     assert _is_allowed_origin("http://127.0.0.1:12345")
     assert _is_allowed_origin("vscode-webview://abc")
+    assert _is_allowed_origin("plugin://agy-bili")
     assert _is_allowed_origin("https://evil.example.com") is False
 
 
@@ -136,3 +137,20 @@ def test_sidecar_login_start_embeds_qr_data_uri(tmp_path: Path, monkeypatch) -> 
     finally:
         app.close()
         thread.join(timeout=2.0)
+
+
+def test_sidecar_prefers_host_ui_token_when_injected(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ANTIGRAVITY_SIDECAR_UI_TOKEN", "host-gateway-token")
+    client = BiliClient(data_dir=tmp_path)
+    app = SidecarApp(client=client, port=0)
+    assert app.generated_token == "host-gateway-token"
+    thread = threading.Thread(target=app.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+    thread.start()
+    try:
+        with urllib.request.urlopen(f"{app.origin}/", timeout=5) as resp:
+            html = resp.read().decode("utf-8")
+            assert '"token": "host-gateway-token"' in html or '"token":"host-gateway-token"' in html
+    finally:
+        app.close()
+        thread.join(timeout=2.0)
+

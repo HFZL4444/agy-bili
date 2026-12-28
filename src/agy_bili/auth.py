@@ -363,13 +363,33 @@ class AuthManager:
                 "message": "No pending QR session found. Call bili_login(action='start') first.",
             }
 
-        async with make_httpx_client(timeout=15.0) as client:
+        anon_cookies = await self.ensure_anon_cookies()
+        poll_headers = dict(DEFAULT_HEADERS)
+        poll_headers["Referer"] = "https://passport.bilibili.com/login"
+        poll_headers["Origin"] = "https://passport.bilibili.com"
+        if anon_cookies:
+            poll_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in anon_cookies.items() if v)
+
+        async with make_httpx_client(headers=poll_headers, timeout=15.0) as client:
             resp = await client.get(
                 "https://passport.bilibili.com/x/passport-login/web/qrcode/poll",
-                params={"qrcode_key": key},
+                params={"qrcode_key": key, "source": "main-fe-header"},
             )
             resp.raise_for_status()
             payload = resp.json()
+            top_code = int(payload.get("code", 0) or 0)
+            if top_code != 0:
+                top_msg = str(payload.get("message") or "").strip()
+                return {
+                    "status": "error",
+                    "code": top_code,
+                    "message": (
+                        f"{top_msg} (code={top_code})"
+                        if top_msg
+                        else f"Bilibili QR poll error (code={top_code})."
+                    ),
+                }
+
             data = payload.get("data") or {}
             code = int(data.get("code", -1))
 
@@ -388,10 +408,15 @@ class AuthManager:
                     "message": "QR code expired. Call bili_login(action='start') to generate a new one.",
                 }
             if code != 0:
+                err_msg = str(data.get("message") or payload.get("message") or "").strip()
                 return {
                     "status": "error",
                     "code": code,
-                    "message": data.get("message") or "Unexpected QR poll status.",
+                    "message": (
+                        f"{err_msg} (code={code})"
+                        if err_msg
+                        else f"Unexpected QR poll status (code={code})."
+                    ),
                 }
 
             cookies: dict[str, str] = {}
@@ -407,6 +432,13 @@ class AuthManager:
                 for k in ("SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5"):
                     if k not in cookies and k in qs and qs[k]:
                         cookies[k] = qs[k][0]
+            if not cookies.get("SESSDATA") and redir_url.startswith("https://"):
+                try:
+                    ticket_resp = await client.get(redir_url)
+                    for k, v in ticket_resp.cookies.items():
+                        cookies.setdefault(k, v)
+                except Exception:
+                    pass
 
             refresh_token = str(data.get("refresh_token") or "")
 

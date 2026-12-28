@@ -385,7 +385,11 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
 
 <script>
 const BOOT = window.__SIDECAR_BOOT__ || {};
-const TOKEN = new URLSearchParams(window.location.search).get('token') || BOOT.token || '';
+const HOST_CFG = (typeof window.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object' && window.__ANTIGRAVITY_SIDECAR_CONFIG__) || {};
+const RAW_SEARCH = (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__)
+  ? (window.__ANTIGRAVITY_SIDECAR_SEARCH__.startsWith('?') ? window.__ANTIGRAVITY_SIDECAR_SEARCH__ : '?' + window.__ANTIGRAVITY_SIDECAR_SEARCH__)
+  : window.location.search;
+const TOKEN = HOST_CFG.token || new URLSearchParams(RAW_SEARCH).get('token') || BOOT.token || '';
 let pollTimer = null;
 let currentInspectData = null;
 let currentCommentTab = 'latest';
@@ -936,14 +940,21 @@ async function startQrLogin() {
         const st = document.getElementById('qrStatusText');
         if (p.status === 'logged_in' || p.status === 'success') {
           clearInterval(pollTimer); pollTimer = null;
-          if (st) st.textContent = '登录成功！已启用本地自动续期。';
+          if (st) { st.style.color = ''; st.textContent = '登录成功！已启用本地自动续期。'; }
           toast('B站登录成功！');
           refreshStatus();
           loadFeed('history');
         } else if (p.status === 'expired') {
           clearInterval(pollTimer); pollTimer = null;
           if (st) st.textContent = '二维码已过期，请重新点击生成。';
+        } else if (p.status === 'error' || p.status === 'no_pending_qr') {
+          clearInterval(pollTimer); pollTimer = null;
+          if (st) {
+            st.style.color = 'var(--danger)';
+            st.textContent = '扫码未通过：' + (p.message || '未知错误') + '（请点击上方重新生成二维码）';
+          }
         } else if (st) {
+          st.style.color = '';
           st.textContent = p.message || '等待手机端确认...';
         }
       } catch (_) {}

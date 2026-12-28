@@ -171,4 +171,40 @@ def test_proxy_policy_modes(monkeypatch) -> None:
     }
 
 
+async def test_poll_qr_login_surfaces_top_level_bilibili_api_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import httpx
+
+    import agy_bili.auth as auth_mod
+
+    mgr = AuthManager(data_dir=tmp_path)
+
+    async def _fake_anon() -> dict[str, str]:
+        return {"buvid3": "test_buvid3"}
+
+    def _fake_make_httpx_client(**kwargs) -> httpx.AsyncClient:
+        headers = kwargs.get("headers") or {}
+        assert headers.get("Origin") == "https://passport.bilibili.com"
+        assert "buvid3=test_buvid3" in headers.get("Cookie", "")
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.params.get("source") == "main-fe-header"
+            return httpx.Response(
+                200,
+                json={"code": 48007, "message": "当前账号暂不支持在本APP登录", "data": None},
+            )
+
+        return httpx.AsyncClient(transport=httpx.MockTransport(_handler), headers=headers)
+
+    monkeypatch.setattr(mgr, "ensure_anon_cookies", _fake_anon)
+    monkeypatch.setattr(auth_mod, "make_httpx_client", _fake_make_httpx_client)
+
+    res = await mgr.poll_qr_login(qrcode_key="dummy_qr_key")
+    assert res["status"] == "error"
+    assert res["code"] == 48007
+    assert "当前账号暂不支持在本APP登录" in res["message"]
+
+
+
 
