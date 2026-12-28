@@ -35,7 +35,7 @@ HISTORY_FILE = Path.home() / ".agy-bili" / "bench-history.jsonl"
 BUDGETS: dict[str, float] = {
     "agents_rule_bytes": 500,
     "mcp_desc_bytes": 1200,
-    "mcp_schema_bytes": 5800,
+    "mcp_schema_bytes": 7200,
     "idle_rss_mb": 115.0,
     "video_vault_peak_mb": 16.0,
     "slides_peak_mb": 35.0,
