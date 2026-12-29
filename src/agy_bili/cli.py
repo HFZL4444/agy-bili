@@ -253,8 +253,12 @@ def note_cmd(
     start: Annotated[int, typer.Option("--start", help="1-based starting index when --all-parts is set.")] = 1,
     max_items: Annotated[int, typer.Option("--max", "-m", help="Max episodes when --all-parts is set (1-30).")] = 25,
     comments: Annotated[bool, typer.Option("--comments/--no-comments", help="Include hot & latest comments.")] = True,
+    with_slides: Annotated[bool, typer.Option("--with-slides", help="Embed deduplicated PPT/board slides sheet into Markdown notes.")] = False,
+    with_peaks: Annotated[bool, typer.Option("--with-peaks", help="Embed danmaku highlight timestamps into Markdown notes.")] = False,
+    anki_csv: Annotated[bool, typer.Option("--anki-csv", help="Also generate Anki-importable flashcards CSV.")] = False,
+    incremental: Annotated[bool, typer.Option("--incremental/--no-incremental", help="Skip unchanged parts tracked in manifest.json (--all-parts).")] = True,
 ) -> None:
-    """Export an Obsidian/Notion-ready Markdown note (or full multi-part series folder)."""
+    """Export an Obsidian/Notion-ready Markdown study pack (optionally with PPT slides, danmaku peaks, and Anki CSV)."""
     client = BiliClient()
     if all_parts:
         res = asyncio.run(
@@ -264,22 +268,63 @@ def note_cmd(
                 start_index=start,
                 max_items=max_items,
                 include_comments=comments,
+                incremental=incremental,
+                with_slides=with_slides,
+                with_peaks=with_peaks,
+                anki_csv=anki_csv,
             )
         )
         typer.secho(
-            f"Exported {res['exported_count']}/{res['total_items']} notes -> {res['output_dir']}",
+            f"Synced {res['synced_total']}/{res['total_items']} notes "
+            f"(new={res['exported_count']}, skipped={res['skipped_existing']}) -> {res['output_dir']}",
             fg=typer.colors.GREEN,
         )
         typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
         return
 
-    md = asyncio.run(client.export_markdown_note(url, page=page, include_comments=comments))
+    out_dir = output.parent if output else None
+    info = asyncio.run(
+        client.export_markdown_note_info(
+            url,
+            page=page,
+            include_comments=comments,
+            with_slides=with_slides,
+            with_peaks=with_peaks,
+            anki_csv=anki_csv,
+            output_dir=out_dir,
+        )
+    )
+    md = str(info["markdown"])
     if output:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(md, encoding="utf-8")
         typer.secho(f"Exported Markdown note -> {output}", fg=typer.colors.GREEN)
+        if info.get("anki_csv_path"):
+            typer.secho(
+                f"Exported Anki CSV ({info['anki_card_count']} cards) -> {info['anki_csv_path']}",
+                fg=typer.colors.CYAN,
+            )
     else:
         typer.echo(md)
+
+
+@app.command("export-fav")
+def export_fav_cmd(
+    target: Annotated[str, typer.Argument(help="Favorites folder media_id or Bilibili favlist URL.")],
+    fmt: Annotated[str, typer.Option("--format", "-f", help="Export format: md, csv, or json.")] = "md",
+    output: Annotated[Path | None, typer.Option("--output", "-o", help="Destination file path.")] = None,
+    max_items: Annotated[int, typer.Option("--max", "-m", help="Max videos to export (1-500).")] = 200,
+) -> None:
+    """Read-only export of a Bilibili Favorites folder to Obsidian Markdown, CSV, or JSON."""
+    client = BiliClient()
+    res = asyncio.run(
+        client.export_favorites(target, fmt=fmt, output_path=output, max_items=max_items)
+    )
+    typer.secho(
+        f"Exported {res['exported_count']}/{res['total_count']} favorites ({res['format']}) -> {res['path']}",
+        fg=typer.colors.GREEN,
+    )
+    typer.echo(json.dumps({k: v for k, v in res.items() if k != "preview"}, ensure_ascii=False, indent=2))
 
 
 @app.command("doctor")

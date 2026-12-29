@@ -11,6 +11,8 @@
 
 [English](README.md) | 简体中文
 
+![agy-bili 15秒核心工作流演示](docs/demo.gif)
+
 ![agy-bili 工作流架构图](docs/architecture.svg)
 
 平时直接把 `b23.tv` 或 `bilibili.com` 链接甩给 AI Agent，往往会撞上三堵墙：未登录状态下只能试看 30 秒且评论区被折叠、开着国外节点代理频繁访问 B 站容易触发 `-352` / `-412` 限流、直接喂整条视频又极其烧多模态额度。
@@ -33,6 +35,13 @@
   - 支持直接让 AI 搜 B 站视频（按综合/最新/播放量/收藏排序）并串联字幕与最新评论避坑。
   - 支持读取本人**最近观看历史（`history`）**（看完视频连链接都不用复制，直接说“总结我刚才看的视频”）、**稍后再看（`toview`）**、**收藏夹（`fav`）**与指定 **UP 主近期投稿（`user`）**。
   - CLI 支持 `agy-bili note <链接> -o note.md` 一键导出带 YAML 头信息、B 站官方 AI 摘要、章节导航、完整时间轴文稿与精选评论的 Obsidian / Notion 笔记。
+- **图文一体学习包、连载增量追更、Anki闪卡与只读收藏夹导出（`v0.7.0`）**：
+  - 导出单视频或整套多P/合集笔记时，可选`--with-slides`自动内嵌去重PPT板书拼图、`--with-peaks`标记🔥高能弹幕考点、`--anki-csv`生成UTF-8-SIG标准Anki复习闪卡CSV。
+  - 连载课程导出目录自动维护`manifest.json`，UP主更新新分P后再次导出自动跳过已同步集数、只增量补拉新增分P并刷新`00_课程总目录.md`。
+  - 支持`agy-bili export-fav <收藏夹ID或链接> --format md|csv|json`一键将B站收藏夹导出为Obsidian索引表、CSV或JSON。
+- **统一结构化错误信封与全自动额度/内存/速度门禁**：
+  - 全部9个MCP工具统一输出`{"ok":false,"error_code":...,"retryable":bool,"error":...,"repair_hint":...}`，减少大模型异常重试浪费Token。
+  - 每次本地改版与CI均执行`python scripts/release_check.py`，硬性把关Token载荷、进程RSS、峰值堆内存与缓存/检索速度。
 - **零门槛自动引导与 100% 只读安全**：自带自动引导启动器（`scripts/run_mcp.py`），即使通过 `git clone` 或 AGY Market 直接从 GitHub 链接安装也能首次启动自动建好隔离 `.venv`；绝不包含点赞、投币、评论等写操作，常驻路由规则 `rules/AGENTS.md` 不足 500 字节。
 
 ### 实机 3×2 时间戳拼图抽帧效果预览（`bili_media(mode="storyboard", count=6)`）
@@ -53,13 +62,31 @@ irm https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.sh | sh
 ```
 
-**通过PyPI/uvx免克隆使用（兼容Claude Code / Codex / Cursor）：**
+**全主流AI客户端一键接入（Claude Code / Codex / Cursor / Windsurf）：**
 ```bash
-pip install agy-bili
-# 或直接用uvx启动MCP服务：
-uvx --from agy-bili agy-bili-mcp
-# 本地启动可视化工作台：
+# Claude Code
+claude mcp add agy-bili -- uvx --from agy-bili agy-bili-mcp
+
+# OpenAI Codex CLI
+codex mcp add agy-bili -- uvx --from agy-bili agy-bili-mcp
+
+# PyPI安装与CLI学习包导出
+pip install -U agy-bili
+agy-bili note <课程链接> --all-parts --with-slides --with-peaks --anki-csv
+agy-bili export-fav <收藏夹ID或链接> --format md
 agy-bili ui
+```
+
+Cursor/Windsurf通用`mcp.json`配置：
+```json
+{
+  "mcpServers": {
+    "agy-bili": {
+      "command": "uvx",
+      "args": ["--from", "agy-bili", "agy-bili-mcp"]
+    }
+  }
+}
 ```
 
 **或者手动克隆安装：**
@@ -100,6 +127,8 @@ python scripts/install.py install
 - 所有登录凭证仅存储于你个人电脑的 `~/.agy-bili/login-state.json`，请勿上传至公开仓库或贴进聊天截图。
 - 本工具仅读取 B 站公开视频接口及你本人授权登录态下正常可见的字幕与评论，不涉及任何 DRM 破解、付费内容绕过或反爬验证码绕过，仅供个人学习与效率辅助使用。
 
-## 开源许可
+## 参与贡献与开源许可
 
-本项目基于 [MIT License](LICENSE) 开源发布。
+欢迎阅读[CONTRIBUTING.md](CONTRIBUTING.md)提交Issue或PR，本地验证直接运行`python scripts/release_check.py`。
+
+本项目基于[MIT License](LICENSE)开源发布。

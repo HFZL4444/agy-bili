@@ -586,6 +586,10 @@ class BiliClient:
         max_items: int = 25,
         output_dir: str | Path | None = None,
         include_comments: bool = False,
+        incremental: bool = True,
+        with_slides: bool = False,
+        with_peaks: bool = False,
+        anki_csv: bool = False,
     ) -> dict[str, Any]:
         """Inspect a multi-part video or collection, search transcripts across parts, or batch-export Obsidian notes."""
         m = mode.strip().lower()
@@ -606,6 +610,10 @@ class BiliClient:
                 start_index=start_index,
                 max_items=max_items,
                 include_comments=include_comments,
+                incremental=incremental,
+                with_slides=with_slides,
+                with_peaks=with_peaks,
+                anki_csv=anki_csv,
             )
         if m == "outline":
             return await fetch_series_outline(self, url_or_id)
@@ -621,6 +629,10 @@ class BiliClient:
         start_index: int = 1,
         max_items: int = 25,
         include_comments: bool = False,
+        incremental: bool = True,
+        with_slides: bool = False,
+        with_peaks: bool = False,
+        anki_csv: bool = False,
     ) -> dict[str, Any]:
         """Batch-export a multi-part video or collection to Obsidian-linked Markdown notes."""
         return await _export_series_notes(
@@ -630,6 +642,10 @@ class BiliClient:
             start_index=start_index,
             max_items=max_items,
             include_comments=include_comments,
+            incremental=incremental,
+            with_slides=with_slides,
+            with_peaks=with_peaks,
+            anki_csv=anki_csv,
         )
 
     async def fetch_comments_by_oid(
@@ -1590,6 +1606,21 @@ class BiliClient:
             f"Unsupported list source: {source!r}. Use 'history', 'toview', 'fav', 'user', or 'vault'."
         )
 
+    async def export_favorites(
+        self,
+        target: str | int,
+        *,
+        fmt: str = "md",
+        output_path: Path | None = None,
+        max_items: int = 200,
+    ) -> dict[str, Any]:
+        """Read-only export of a Bilibili Favorites folder to Markdown, CSV, or JSON."""
+        from agy_bili.study_pack import export_favorites_to_format
+
+        return await export_favorites_to_format(
+            self, target, fmt=fmt, output_path=output_path, max_items=max_items
+        )
+
     async def export_markdown_note_info(
         self,
         url_or_id: str,
@@ -1597,11 +1628,19 @@ class BiliClient:
         page: int | None = None,
         include_comments: bool = True,
         comment_limit: int = 8,
+        with_slides: bool = False,
+        with_peaks: bool = False,
+        anki_csv: bool = False,
+        output_dir: Path | None = None,
+        asset_prefix: str | None = None,
     ) -> dict[str, Any]:
-        """Render an Obsidian/Notion-ready Markdown note with structured metadata (video, opus, or article)."""
-        state, _ = await self.auth.ensure_fresh_session()
-        async with await self._build_authed_client(state, timeout=15.0) as client:
-            resolved = await resolve_any_target(url_or_id, page_override=page, client=client)
+        """Render an Obsidian/Notion-ready Markdown note with optional PPT slides, danmaku peaks, and Anki CSV."""
+        if _is_shortlink(url_or_id):
+            state, _ = await self.auth.ensure_fresh_session()
+            async with await self._build_authed_client(state, timeout=15.0) as client:
+                resolved = await resolve_any_target(url_or_id, page_override=page, client=client)
+        else:
+            resolved = await resolve_any_target(url_or_id, page_override=page, client=None)
 
         if resolved.kind in ("opus", "article") and resolved.post is not None:
             post = await fetch_opus_post(
@@ -1654,6 +1693,39 @@ class BiliClient:
             }
 
         bundle = await self.fetch_video_bundle(resolved.resolved_url or url_or_id, page=page)
+        notes_root = output_dir or (self.data_dir / "notes")
+        stem_base = asset_prefix or f"{bundle['bvid']}_p{bundle['part']}"
+
+        slides_rel: str | None = None
+        slides_path: str | None = None
+        slides_meta: dict[str, Any] | None = None
+        if with_slides:
+            try:
+                slides_meta = await self.extract_media(
+                    bundle["bvid"], mode="slides", count=6, page=bundle["part"]
+                )
+                src_jpg = Path(str(slides_meta["path"]))
+                if src_jpg.is_file():
+                    assets_dir = notes_root / "assets"
+                    assets_dir.mkdir(parents=True, exist_ok=True)
+                    dest_jpg = assets_dir / f"{stem_base}_slides.jpg"
+                    shutil.copy2(src_jpg, dest_jpg)
+                    slides_rel = f"assets/{dest_jpg.name}"
+                    slides_path = str(dest_jpg)
+            except Exception:
+                slides_meta = None
+
+        peaks_list: list[dict[str, Any]] | None = None
+        if with_peaks:
+            try:
+                dm_entries = await self._fetch_danmaku_entries(int(bundle["cid"]))
+                if dm_entries:
+                    peaks_list = detect_danmaku_peaks(
+                        dm_entries, float(bundle.get("duration_sec") or 60.0), count=5
+                    )
+            except Exception:
+                peaks_list = None
+
         title = bundle["title"].replace('"', "'")
         lines = [
             "---",
@@ -1676,6 +1748,18 @@ class BiliClient:
 
         if bundle.get("desc"):
             lines += ["## 视频简介", "", bundle["desc"], ""]
+
+        if slides_rel or peaks_list:
+            from agy_bili.study_pack import render_study_markdown_sections
+
+            lines.extend(
+                render_study_markdown_sections(
+                    bundle=bundle,
+                    slides_rel_path=slides_rel,
+                    slides_meta=slides_meta,
+                    peaks=peaks_list,
+                )
+            )
 
         if bundle.get("ai_summary"):
             ai_sum = bundle["ai_summary"]
@@ -1721,13 +1805,28 @@ class BiliClient:
             except Exception as exc:
                 lines += ["## 评论区", "", f"（评论拉取失败：{exc}）", ""]
 
-        return {
+        anki_info: dict[str, Any] | None = None
+        if anki_csv:
+            from agy_bili.study_pack import extract_anki_cards_from_bundle, write_anki_csv
+
+            cards = extract_anki_cards_from_bundle(bundle, slides_rel_path=slides_rel)
+            anki_info = write_anki_csv(cards, notes_root / f"{stem_base}_anki.csv")
+
+        out_info: dict[str, Any] = {
             "bvid": bundle["bvid"],
             "part": bundle["part"],
             "title": bundle["title"],
             "filename": f"{bundle['bvid']}_p{bundle['part']}.md",
             "markdown": "\n".join(lines),
+            "slides_rel": slides_rel,
+            "slides_path": slides_path,
+            "peaks_count": len(peaks_list or []),
+            "_bundle": bundle,
         }
+        if anki_info:
+            out_info["anki_csv_path"] = anki_info["path"]
+            out_info["anki_card_count"] = anki_info["card_count"]
+        return out_info
 
     async def export_markdown_note(
         self,
@@ -1736,6 +1835,10 @@ class BiliClient:
         page: int | None = None,
         include_comments: bool = True,
         comment_limit: int = 8,
+        with_slides: bool = False,
+        with_peaks: bool = False,
+        anki_csv: bool = False,
+        output_dir: Path | None = None,
     ) -> str:
         """Render a clean, Obsidian/Notion-ready Markdown note string."""
         info = await self.export_markdown_note_info(
@@ -1743,6 +1846,10 @@ class BiliClient:
             page=page,
             include_comments=include_comments,
             comment_limit=comment_limit,
+            with_slides=with_slides,
+            with_peaks=with_peaks,
+            anki_csv=anki_csv,
+            output_dir=output_dir,
         )
         return str(info["markdown"])
 

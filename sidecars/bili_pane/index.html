@@ -245,7 +245,7 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
     <div class="brand">
       <span class="dot"></span>
       <span>AGY Bili</span>
-      <span class="ver mono" id="verTag">v0.6.2</span>
+      <span class="ver mono" id="verTag">v0.7.0</span>
     </div>
     <div class="header-right">
       <button class="help-btn" id="guideToggleBtn" onclick="toggleGuide()">? 指南</button>
@@ -362,21 +362,50 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
     <!-- TAB 4: NOTE EXPORT -->
     <section class="panel" id="panel-note">
       <div class="card">
-        <div class="card-title"><span>一键导出Obsidian/Notion Markdown笔记</span></div>
+        <div class="card-title"><span>一键导出Obsidian图文学习包与Anki闪卡</span></div>
         <div class="row">
           <input class="input" id="noteInput" placeholder="输入视频BV、动态、专栏或合集链接..." onkeydown="if(event.key==='Enter')runExportNote()">
           <button class="btn primary" id="noteBtn" onclick="runExportNote()">生成笔记</button>
         </div>
-        <label class="check-row">
-          <input type="checkbox" id="noteAllParts">
-          <span>整套导出多P/合集目录（自动生成00_课程总目录.md与Obsidian双链，最多前25集）</span>
-        </label>
+        <div style="display:flex;flex-direction:column;gap:5px;margin-top:4px;">
+          <label class="check-row">
+            <input type="checkbox" id="noteAllParts">
+            <span>整套导出多P/合集目录（自动生成00_课程总目录.md双链，支持manifest.json增量追更）</span>
+          </label>
+          <div class="row" style="flex-wrap:wrap;gap:12px;">
+            <label class="check-row">
+              <input type="checkbox" id="noteWithSlides">
+              <span>内嵌PPT板书拼图</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="noteWithPeaks">
+              <span>标记🔥高能弹幕考点</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="noteAnkiCsv">
+              <span>同步生成Anki闪卡CSV</span>
+            </label>
+          </div>
+        </div>
         <div id="noteActions" class="row" style="display:none;flex-wrap:wrap;">
           <button class="btn green sm" onclick="copyNote()">复制Markdown</button>
           <button class="btn cyan sm" onclick="downloadNote()">下载.md文件</button>
           <span class="muted mono" id="noteSavedPath" style="font-size:11px;"></span>
         </div>
         <pre class="note-preview mono" id="notePreview" style="display:none;"></pre>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>只读收藏夹一键导出（Obsidian索引/CSV/JSON）</span></div>
+        <div class="row">
+          <input class="input" id="favExportInput" placeholder="输入收藏夹media_id或完整收藏夹链接..." onkeydown="if(event.key==='Enter')runExportFav()">
+          <select class="select" id="favExportFmt" style="max-width:92px;">
+            <option value="md">Markdown</option>
+            <option value="csv">CSV表格</option>
+            <option value="json">JSON</option>
+          </select>
+          <button class="btn cyan" id="favExportBtn" onclick="runExportFav()">导出</button>
+        </div>
+        <div class="muted mono" id="favExportStatus" style="font-size:11px;"></div>
       </div>
     </section>
   </div>
@@ -439,8 +468,57 @@ function toggleGuide(forceState) {
   btn.classList.toggle('active', open);
 }
 
+async function copyToClipboard(text, okMsg) {
+  const payload = String(text || '');
+  if (!payload) return;
+
+  // Tier 1: Local OS native clipboard bridge (bypasses Antigravity Sidecar iframe clipboard restrictions)
+  try {
+    const res = await api('/api/clipboard', { method: 'POST', body: { text: payload } });
+    if (res && res.copied) {
+      toast(okMsg || '已复制到剪贴板！');
+      return;
+    }
+  } catch (_) {}
+
+  // Tier 2: Browser Async Clipboard API
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(payload);
+      toast(okMsg || '已复制到剪贴板！');
+      return;
+    }
+  } catch (_) {}
+
+  // Tier 3: Legacy textarea + execCommand('copy')
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = payload;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand && document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (ok) {
+      toast(okMsg || '已复制到剪贴板！');
+      return;
+    }
+  } catch (_) {}
+
+  // Tier 4: Graceful manual copy prompt
+  try {
+    window.prompt('系统剪贴板不可用，请按Ctrl+C手动复制：', payload);
+  } catch (_) {
+    toast('复制失败，请手动复制');
+  }
+}
+
 function copyTextPrompt(text) {
-  navigator.clipboard.writeText(text).then(() => toast('已复制示例提问词，粘贴到对话框即可！')).catch(() => toast('复制失败，请手动复制'));
+  copyToClipboard(text, '已复制示例提问词，粘贴到对话框即可！');
 }
 
 function switchTab(name) {
@@ -450,12 +528,12 @@ function switchTab(name) {
 
 function copyPrompt(bvid, title) {
   const prompt = `用agy-bili总结这个B站视频（${title || bvid}）的核心内容，并检查最新评论区有没有失效或踩坑提醒：https://www.bilibili.com/video/${bvid}`;
-  navigator.clipboard.writeText(prompt).then(() => toast('已复制AI总结指令，粘贴到对话即可！')).catch(() => toast('复制失败，请手动复制'));
+  copyToClipboard(prompt, '已复制AI总结指令，粘贴到对话即可！');
 }
 
 function copyChapterPrompt(bvid, timeStr, chapTitle) {
   const prompt = `用agy-bili重点讲解这个B站视频在${timeStr}（${chapTitle || '该章节'}）前后的核心内容：https://www.bilibili.com/video/${bvid}`;
-  navigator.clipboard.writeText(prompt).then(() => toast(`已复制「${timeStr}」章节提问指令！`)).catch(() => toast('复制失败，请手动复制'));
+  copyToClipboard(prompt, `已复制「${timeStr}」章节提问指令！`);
 }
 
 function formatSubtitleLabel(raw) {
@@ -658,7 +736,7 @@ async function runSearch() {
 
 function copyUrlPrompt(url, title) {
   const prompt = `用agy-bili帮我读取并总结这个B站内容（${title || url}），顺便看看评论区有没有补充或避坑提醒：${url}`;
-  navigator.clipboard.writeText(prompt).then(() => toast('已复制AI总结指令，粘贴到对话即可！')).catch(() => toast('复制失败，请手动复制'));
+  copyToClipboard(prompt, '已复制AI总结指令，粘贴到对话即可！');
 }
 
 async function runInspect(pageNum = null) {
@@ -990,21 +1068,38 @@ async function runExportNote() {
   const url = document.getElementById('noteInput').value.trim();
   if (!url) return;
   const allParts = Boolean(document.getElementById('noteAllParts')?.checked);
+  const withSlides = Boolean(document.getElementById('noteWithSlides')?.checked);
+  const withPeaks = Boolean(document.getElementById('noteWithPeaks')?.checked);
+  const ankiCsv = Boolean(document.getElementById('noteAnkiCsv')?.checked);
   const btn = document.getElementById('noteBtn');
   const pre = document.getElementById('notePreview');
   btn.disabled = true;
   pre.style.display = 'block';
   pre.textContent = allParts
-    ? '正在并发拉取全集字幕并生成Obsidian双链总目录与分集笔记...'
-    : '正在整理AI摘要、时间轴字幕与评论区避坑要点...';
+    ? '正在并发拉取并增量同步全集笔记（如勾选PPT/Anki将一并生成）...'
+    : '正在整理AI摘要、时间轴字幕与图文学习包...';
   try {
-    currentNote = await api('/api/note', { method: 'POST', body: { url, save_local: true, all_parts: allParts } });
+    currentNote = await api('/api/note', {
+      method: 'POST',
+      body: {
+        url,
+        save_local: true,
+        all_parts: allParts,
+        with_slides: withSlides,
+        with_peaks: withPeaks,
+        anki_csv: ankiCsv,
+        incremental: true,
+      },
+    });
     pre.textContent = currentNote.markdown || '';
     document.getElementById('noteActions').style.display = 'flex';
+    const ankiHint = currentNote.anki_csv_path ? ` · Anki(${currentNote.anki_card_count}卡): ${currentNote.anki_csv_path}` : '';
     document.getElementById('noteSavedPath').textContent = currentNote.saved_path
-      ? (allParts ? `已批量导出${currentNote.exported_count}/${currentNote.total_items}集至：${currentNote.saved_path}` : ('已保存：' + currentNote.saved_path))
+      ? (allParts
+          ? `已同步${currentNote.synced_total || currentNote.exported_count}/${currentNote.total_items}集（新增${currentNote.exported_count} · 跳过${currentNote.skipped_existing || 0}）至：${currentNote.saved_path}${ankiHint}`
+          : ('已保存：' + currentNote.saved_path + ankiHint))
       : '';
-    toast(allParts ? `已批量导出${currentNote.exported_count}集Obsidian笔记！` : '笔记已生成并保存到本地！');
+    toast(allParts ? `已增量同步${currentNote.synced_total || currentNote.exported_count}集Obsidian笔记！` : '学习包已生成并保存到本地！');
   } catch (err) {
     pre.textContent = '导出失败：' + err.message;
   } finally {
@@ -1012,9 +1107,28 @@ async function runExportNote() {
   }
 }
 
+async function runExportFav() {
+  const target = document.getElementById('favExportInput').value.trim();
+  if (!target) return;
+  const format = document.getElementById('favExportFmt').value || 'md';
+  const btn = document.getElementById('favExportBtn');
+  const st = document.getElementById('favExportStatus');
+  btn.disabled = true;
+  st.textContent = '正在只读拉取收藏夹并导出...';
+  try {
+    const res = await api('/api/export-fav', { method: 'POST', body: { target, format, max_items: 200 } });
+    st.textContent = `已导出「${res.folder_title}」共${res.exported_count}/${res.total_count}条至：${res.path}`;
+    toast(`收藏夹导出完成（${res.exported_count}条）！`);
+  } catch (err) {
+    st.textContent = '导出失败：' + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function copyNote() {
   if (!currentNote) return;
-  navigator.clipboard.writeText(currentNote.markdown || '').then(() => toast('Markdown已复制到剪贴板'));
+  copyToClipboard(currentNote.markdown || '', 'Markdown已复制到剪贴板！');
 }
 
 function downloadNote() {

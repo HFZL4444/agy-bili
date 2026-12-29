@@ -12,6 +12,7 @@ except ModuleNotFoundError:  # pragma: no cover - compatibility with mcp 1.x
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
 
 from agy_bili.client import BiliClient
+from agy_bili.errors import classify_error
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
@@ -35,7 +36,7 @@ def _compact_payload(obj: Any) -> Any:
         is_single_part = obj.get("total_parts") == 1
         out: dict[str, Any] = {}
         for k, v in obj.items():
-            if v is None:
+            if k.startswith("_") or v is None:
                 continue
             if k == "session_refresh" and isinstance(v, dict) and not v.get("refreshed") and not v.get("error"):
                 continue
@@ -77,10 +78,12 @@ async def bili_login(
         if act == "logout":
             return _to_json(client.auth.logout())
         return _to_json(
-            {"error": f"Unknown action: {action!r}. Use start, poll, status, refresh, or logout."}
+            classify_error(
+                ValueError(f"Unknown action: {action!r}. Use start, poll, status, refresh, or logout.")
+            )
         )
     except Exception as exc:
-        return _to_json({"error": str(exc)})
+        return _to_json(classify_error(exc))
 
 
 @mcp.tool()
@@ -112,7 +115,7 @@ async def bili_extract(
         )
         return _to_json(res)
     except Exception as exc:
-        return _to_json({"error": str(exc)})
+        return _to_json(classify_error(exc))
 
 
 @mcp.tool()
@@ -124,8 +127,11 @@ async def bili_series(
     max_items: int = 25,
     output_dir: str | None = None,
     include_comments: bool = False,
+    incremental: bool = True,
+    with_slides: bool = False,
+    anki_csv: bool = False,
 ) -> str:
-    """Multi-part/collection/series engine: mode='outline' (list), 'search' (cross-P subtitle search), or 'export_notes' (Obsidian batch)."""
+    """Multi-part/collection engine: 'outline', 'search' (cross-P subtitles), or 'export_notes' (incremental Obsidian/slides/Anki)."""
     try:
         res = await _get_client().extract_series(
             url,
@@ -135,10 +141,13 @@ async def bili_series(
             max_items=max_items,
             output_dir=output_dir,
             include_comments=include_comments,
+            incremental=incremental,
+            with_slides=with_slides,
+            anki_csv=anki_csv,
         )
         return _to_json(res)
     except Exception as exc:
-        return _to_json({"error": str(exc)})
+        return _to_json(classify_error(exc))
 
 
 @mcp.tool()
@@ -160,7 +169,7 @@ async def bili_comments(
         )
         return _to_json(res)
     except Exception as exc:
-        return _to_json({"error": str(exc)})
+        return _to_json(classify_error(exc))
 
 
 @mcp.tool()
@@ -174,7 +183,7 @@ async def bili_danmaku(
         res = await _get_client().fetch_danmaku(url, page=page, limit=limit)
         return _to_json(res)
     except Exception as exc:
-        return _to_json({"error": str(exc)})
+        return _to_json(classify_error(exc))
 
 
 @mcp.tool()
@@ -202,7 +211,7 @@ async def bili_media(
         )
         return _to_json(res)
     except Exception as exc:
-        return _to_json({"error": str(exc)})
+        return _to_json(classify_error(exc))
 
 
 @mcp.tool()
@@ -217,7 +226,7 @@ async def bili_search(
         res = await _get_client().search_videos(keyword, sort=sort, limit=limit, page=page)
         return _to_json(res)
     except Exception as exc:
-        return _to_json({"error": str(exc)})
+        return _to_json(classify_error(exc))
 
 
 @mcp.tool()
@@ -241,7 +250,7 @@ async def bili_list(
         )
         return _to_json(res)
     except Exception as exc:
-        return _to_json({"error": str(exc)})
+        return _to_json(classify_error(exc))
 
 
 @mcp.tool()
@@ -250,7 +259,7 @@ async def bili_doctor() -> str:
     try:
         return _to_json(await _get_client().doctor())
     except Exception as exc:
-        return _to_json({"error": str(exc)})
+        return _to_json(classify_error(exc))
 
 
 def run() -> None:

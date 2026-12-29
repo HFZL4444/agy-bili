@@ -14,7 +14,10 @@ import json
 import mimetypes
 import os
 import secrets
+import shutil
 import signal
+import subprocess
+import sys
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +27,7 @@ from urllib.parse import parse_qs, urlparse
 
 from agy_bili import __version__
 from agy_bili.client import BiliClient
+from agy_bili.errors import classify_error
 
 _MAX_BODY_BYTES = 512 * 1024
 _ALLOWED_THUMB_SUFFIXES = (".hdslb.com", ".bilibili.com", ".biliimg.com")
@@ -51,6 +55,69 @@ def _is_allowed_thumb_url(url: str) -> bool:
     if not host:
         return False
     return any(host == suf.lstrip(".") or host.endswith(suf) for suf in _ALLOWED_THUMB_SUFFIXES)
+
+
+def _copy_to_os_clipboard(text: str) -> tuple[bool, str]:
+    """Write UTF-8 text directly to the local OS clipboard for sandboxed Sidecar iframes."""
+    if sys.platform == "win32":
+        import ctypes
+
+        cf_unicodetext = 13
+        gmem_moveable = 0x0002
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        u32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        u32.OpenClipboard.restype = ctypes.c_bool
+        u32.EmptyClipboard.restype = ctypes.c_bool
+        u32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        u32.SetClipboardData.restype = ctypes.c_void_p
+        u32.CloseClipboard.restype = ctypes.c_bool
+        k32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        k32.GlobalAlloc.restype = ctypes.c_void_p
+        k32.GlobalLock.argtypes = [ctypes.c_void_p]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        k32.GlobalUnlock.restype = ctypes.c_bool
+        k32.GlobalFree.argtypes = [ctypes.c_void_p]
+        k32.GlobalFree.restype = ctypes.c_void_p
+
+        encoded = (text + "\0").encode("utf-16-le")
+        if not u32.OpenClipboard(None):
+            return False, "win32_open_failed"
+        try:
+            u32.EmptyClipboard()
+            h_mem = k32.GlobalAlloc(gmem_moveable, len(encoded))
+            if not h_mem:
+                return False, "win32_alloc_failed"
+            ptr = k32.GlobalLock(h_mem)
+            if not ptr:
+                k32.GlobalFree(h_mem)
+                return False, "win32_lock_failed"
+            try:
+                ctypes.memmove(ptr, encoded, len(encoded))
+            finally:
+                k32.GlobalUnlock(h_mem)
+            if not u32.SetClipboardData(cf_unicodetext, h_mem):
+                k32.GlobalFree(h_mem)
+                return False, "win32_set_failed"
+            return True, "win32"
+        finally:
+            u32.CloseClipboard()
+
+    if sys.platform == "darwin" and shutil.which("pbcopy"):
+        proc = subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=3)
+        return proc.returncode == 0, "pbcopy"
+
+    for tool, args in (
+        ("wl-copy", ["wl-copy"]),
+        ("xclip", ["xclip", "-selection", "clipboard"]),
+        ("xsel", ["xsel", "--clipboard", "--input"]),
+    ):
+        if shutil.which(tool):
+            proc = subprocess.run(args, input=text.encode("utf-8"), timeout=3)
+            return proc.returncode == 0, tool
+
+    return False, "unavailable"
 
 
 def _is_allowed_origin(origin: str) -> bool:
@@ -296,7 +363,7 @@ class SidecarApp:
 
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown route: {path}"})
                 except Exception as exc:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, classify_error(exc))
 
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)
@@ -398,6 +465,10 @@ class SidecarApp:
                             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing url"})
                             return
                         all_parts = bool(body.get("all_parts", False))
+                        with_slides = bool(body.get("with_slides", False))
+                        with_peaks = bool(body.get("with_peaks", False))
+                        anki_csv = bool(body.get("anki_csv", False))
+                        incremental = bool(body.get("incremental", True))
                         if all_parts:
                             max_items = max(1, min(int(body.get("max_items") or 25), 30))
                             series_res = app.runner.run(
@@ -405,8 +476,12 @@ class SidecarApp:
                                     url,
                                     max_items=max_items,
                                     include_comments=False,
+                                    incremental=incremental,
+                                    with_slides=with_slides,
+                                    with_peaks=with_peaks,
+                                    anki_csv=anki_csv,
                                 ),
-                                timeout=120.0,
+                                timeout=240.0 if with_slides else 120.0,
                             )
                             idx_file = Path(series_res["index_file"])
                             idx_md = idx_file.read_text(encoding="utf-8") if idx_file.is_file() else ""
@@ -419,20 +494,31 @@ class SidecarApp:
                                     "filename": "00_课程总目录.md",
                                     "saved_path": series_res["output_dir"],
                                     "exported_count": series_res["exported_count"],
+                                    "skipped_existing": series_res.get("skipped_existing", 0),
+                                    "synced_total": series_res.get("synced_total", series_res["exported_count"]),
                                     "total_items": series_res["total_items"],
+                                    "anki_csv_path": series_res.get("anki_csv_path"),
+                                    "anki_card_count": series_res.get("anki_card_count", 0),
                                     "markdown": idx_md,
                                 },
                             )
                             return
 
                         save_local = bool(body.get("save_local", True))
+                        notes_dir = app.client.data_dir / "notes"
                         res = app.runner.run(
-                            app.client.export_markdown_note_info(url, include_comments=True),
-                            timeout=45.0,
+                            app.client.export_markdown_note_info(
+                                url,
+                                include_comments=True,
+                                with_slides=with_slides,
+                                with_peaks=with_peaks,
+                                anki_csv=anki_csv,
+                                output_dir=notes_dir if save_local else None,
+                            ),
+                            timeout=120.0 if with_slides else 45.0,
                         )
                         saved_path: str | None = None
                         if save_local:
-                            notes_dir = app.client.data_dir / "notes"
                             notes_dir.mkdir(parents=True, exist_ok=True)
                             dest = notes_dir / str(res["filename"])
                             dest.write_text(str(res["markdown"]), encoding="utf-8")
@@ -446,14 +532,43 @@ class SidecarApp:
                                 "title": res["title"],
                                 "filename": res["filename"],
                                 "saved_path": saved_path,
+                                "slides_path": res.get("slides_path"),
+                                "anki_csv_path": res.get("anki_csv_path"),
+                                "anki_card_count": res.get("anki_card_count", 0),
                                 "markdown": res["markdown"],
                             },
                         )
                         return
 
+                    if path == "/api/export-fav":
+                        target = str(body.get("target") or "").strip()
+                        if not target:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing target"})
+                            return
+                        fmt = str(body.get("format") or "md").strip().lower()
+                        max_items = max(1, min(int(body.get("max_items") or 200), 500))
+                        res = app.runner.run(
+                            app.client.export_favorites(target, fmt=fmt, max_items=max_items),
+                            timeout=60.0,
+                        )
+                        self._send_json(HTTPStatus.OK, {"ok": True, **res})
+                        return
+
+                    if path == "/api/clipboard":
+                        clip_text = str(body.get("text") or "")
+                        if not clip_text:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing text"})
+                            return
+                        ok_clip, backend = _copy_to_os_clipboard(clip_text)
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {"ok": True, "copied": ok_clip, "backend": backend},
+                        )
+                        return
+
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown route: {path}"})
                 except Exception as exc:
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, classify_error(exc))
 
         return Handler
 

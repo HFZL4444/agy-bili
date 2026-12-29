@@ -21,7 +21,9 @@ Follow this layered workflow to maximize accuracy while minimizing multimodal & 
 - For multi-part lectures (`?p=1..N`), UP collections (`ugc_season`), or series playlists:
   - `mode="outline"` for a compact episode directory + total duration.
   - `mode="search", query="..."` for rate-limited (`Semaphore(4)`) cached cross-P subtitle search pinpointing exact part & `MM:SS` hits; paginate with `start_index`.
-  - `mode="export_notes"` for batch Obsidian Markdown + `00_课程总目录.md` `[[wikilink]]` index.
+  - `mode="export_notes"` for incremental (`manifest.json`) batch Obsidian Markdown + `00_课程总目录.md` `[[wikilink]]` index (optional `with_slides=True` for embedded PPT sheets & `anki_csv=True` for Anki CSV).
+  - Read-only CLI extras: `agy-bili note <url> --with-slides --with-peaks --anki-csv` and `agy-bili export-fav <fid> --format md|csv|json`.
+  - All tool errors return structured `{"ok":false,"error_code":...,"retryable":bool,"repair_hint":...}` — respect `retryable:false` instead of blindly retrying.
 
 ## 2. Check Login State Only If Restricted
 - If subtitles or recent comments require login: call `bili_login(action="start")`, let the user scan `qr_image_path` (or run `agy-bili login`), then call `bili_login(action="poll")`. Credentials stay local in `~/.agy-bili/login-state.json` with silent RSA-OAEP auto-refresh. Never expose credentials.

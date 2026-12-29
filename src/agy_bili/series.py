@@ -7,6 +7,8 @@ Supports read-only outline extraction, rate-limited concurrent cross-part transc
 from __future__ import annotations
 
 import asyncio
+import datetime
+import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -451,8 +453,12 @@ async def export_series_notes(
     include_comments: bool = False,
     concurrency: int = 4,
     prefer_season: bool = True,
+    incremental: bool = True,
+    with_slides: bool = False,
+    with_peaks: bool = False,
+    anki_csv: bool = False,
 ) -> dict[str, Any]:
-    """Batch-export a multi-part video or collection into Obsidian-linked Markdown notes."""
+    """Batch-export a multi-part video or collection into Obsidian-linked Markdown notes with incremental manifest sync."""
     outline = await fetch_series_outline(bili_client, url_or_id, prefer_season=prefer_season)
     all_items: list[dict[str, Any]] = outline["items"]
     start = max(1, int(start_index))
@@ -464,30 +470,150 @@ async def export_series_notes(
     )
     dest_dir.mkdir(parents=True, exist_ok=True)
 
+    manifest_path = dest_dir / "manifest.json"
+    manifest: dict[str, Any] = {
+        "schema": 1,
+        "series_id": outline["series_id"],
+        "kind": outline["kind"],
+        "title": outline.get("title") or outline["series_id"],
+        "parts": {},
+    }
+    if manifest_path.is_file():
+        try:
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("parts"), dict):
+                manifest = loaded
+        except Exception:
+            pass
+
+    if anki_csv:
+        from agy_bili.study_pack import extract_anki_cards_from_bundle, write_anki_csv
+    else:
+        extract_anki_cards_from_bundle = None  # type: ignore[assignment]
+        write_anki_csv = None  # type: ignore[assignment]
+
+    existing_parts: dict[str, dict[str, Any]] = manifest.setdefault("parts", {})
     sem = asyncio.Semaphore(max(1, min(int(concurrency), 4)))
+    all_anki_cards: list[dict[str, str]] = []
+    synced_now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 
     async def _export_one(item: dict[str, Any]) -> dict[str, Any]:
         async with sem:
             idx = int(item["index"])
+            bvid = str(item["bvid"])
+            page_num = int(item.get("page") or 1)
+            part_key = f"{bvid}_p{page_num}"
             stem = f"{idx:02d}_{sanitize_filename(item['title'])}"
             md_path = dest_dir / f"{stem}.md"
-            md_text = await bili_client.export_markdown_note(
-                item["bvid"],
-                page=int(item.get("page") or 1),
-                include_comments=include_comments,
+
+            prev = existing_parts.get(part_key)
+            prev_file = Path(prev["file"]) if prev and prev.get("file") else md_path
+            prev_cid = prev.get("cid") if prev else None
+            curr_cid = item.get("cid")
+            can_skip = (
+                incremental
+                and prev is not None
+                and prev_file.is_file()
+                and (not curr_cid or not prev_cid or int(prev_cid) == int(curr_cid))
+                and (not with_slides or bool(prev.get("has_slides")))
+                and (not with_peaks or bool(prev.get("has_peaks")))
             )
-            md_path.write_text(md_text, encoding="utf-8")
+            if can_skip:
+                if anki_csv:
+                    try:
+                        bundle = await bili_client.fetch_video_bundle(bvid, page=page_num)
+                        cards = extract_anki_cards_from_bundle(
+                            bundle, slides_rel_path=prev.get("slides_rel")
+                        )
+                        all_anki_cards.extend(cards)
+                    except Exception:
+                        pass
+                return {
+                    "index": idx,
+                    "part_key": part_key,
+                    "stem": prev_file.stem,
+                    "file": str(prev_file),
+                    "title": item["title"],
+                    "duration": item["duration"],
+                    "url": item["url"],
+                    "skipped": True,
+                    "cid": curr_cid or prev_cid,
+                    "has_slides": bool(prev.get("has_slides")),
+                    "has_peaks": bool(prev.get("has_peaks")),
+                    "slides_rel": prev.get("slides_rel"),
+                }
+
+            info = await bili_client.export_markdown_note_info(
+                bvid,
+                page=page_num,
+                include_comments=include_comments,
+                with_slides=with_slides,
+                with_peaks=with_peaks,
+                anki_csv=False,
+                output_dir=dest_dir,
+                asset_prefix=stem,
+            )
+            md_path.write_text(str(info["markdown"]), encoding="utf-8")
+            if anki_csv and isinstance(info.get("_bundle"), dict):
+                all_anki_cards.extend(
+                    extract_anki_cards_from_bundle(
+                        info["_bundle"], slides_rel_path=info.get("slides_rel")
+                    )
+                )
             return {
                 "index": idx,
+                "part_key": part_key,
                 "stem": stem,
                 "file": str(md_path),
                 "title": item["title"],
                 "duration": item["duration"],
                 "url": item["url"],
+                "skipped": False,
+                "cid": curr_cid or (info.get("_bundle") or {}).get("cid"),
+                "has_slides": bool(info.get("slides_rel")),
+                "has_peaks": bool(info.get("peaks_count")),
+                "slides_rel": info.get("slides_rel"),
             }
 
-    exported = await asyncio.gather(*(_export_one(it) for it in window))
-    exported.sort(key=lambda x: x["index"])
+    processed = await asyncio.gather(*(_export_one(it) for it in window))
+    processed.sort(key=lambda x: x["index"])
+
+    exported_now = 0
+    skipped_existing = 0
+    for rec in processed:
+        if rec["skipped"]:
+            skipped_existing += 1
+        else:
+            exported_now += 1
+            existing_parts[rec["part_key"]] = {
+                "index": rec["index"],
+                "cid": rec.get("cid"),
+                "stem": rec["stem"],
+                "file": rec["file"],
+                "title": rec["title"],
+                "duration": rec["duration"],
+                "url": rec["url"],
+                "has_slides": rec["has_slides"],
+                "has_peaks": rec["has_peaks"],
+                "slides_rel": rec.get("slides_rel"),
+                "updated_at": synced_now,
+            }
+
+    manifest["title"] = outline.get("title") or outline["series_id"]
+    manifest["total_items"] = outline["total_items"]
+    manifest["synced_at"] = synced_now
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    # Render 00_课程总目录.md combining all previously synced + newly exported parts
+    combined_records = sorted(existing_parts.values(), key=lambda x: int(x.get("index") or 0))
+    if not combined_records:
+        combined_records = processed
+
+    anki_info: dict[str, Any] | None = None
+    if anki_csv:
+        anki_info = write_anki_csv(all_anki_cards, dest_dir / "00_Anki复习闪卡.csv")
 
     safe_title = str(outline.get("title") or outline["series_id"]).replace('"', "'")
     index_lines = [
@@ -495,35 +621,52 @@ async def export_series_notes(
         f'title: "{safe_title}"',
         f"kind: {outline['kind']}",
         f"total_items: {outline['total_items']}",
-        f"exported_items: {len(exported)}",
+        f"synced_items: {len(combined_records)}",
         f"total_duration: {outline['total_duration']}",
+        f"synced_at: {synced_now}",
         "---",
         "",
         f"# {outline.get('title') or outline['series_id']}",
         "",
-        f"- **总集数**：{outline['total_items']} 集（本次导出 {len(exported)} 集）",
+        f"- **总集数**：{outline['total_items']}集（已同步{len(combined_records)}集 · 本次新增{exported_now}集 · 增量跳过{skipped_existing}集）",
         f"- **总时长**：{outline['total_duration']}",
+    ]
+    if anki_info:
+        index_lines.append(
+            f"- **Anki复习闪卡**：`00_Anki复习闪卡.csv`（共{anki_info['card_count']}张卡片）"
+        )
+    index_lines += [
         "",
         "## 课程目录（Obsidian双链）",
         "",
         "| 序号 | 笔记链接 | 时长 | 原视频 |",
         "| :--- | :--- | :--- | :--- |",
     ]
-    for rec in exported:
+    for rec in combined_records:
+        idx_num = int(rec.get("index") or 0)
+        slide_badge = " 🖼️" if rec.get("has_slides") else ""
         index_lines.append(
-            f"| {rec['index']:02d} | [[{rec['stem']}]] | {rec['duration']} | [B站]({rec['url']}) |"
+            f"| {idx_num:02d} | [[{rec['stem']}]]{slide_badge} | {rec['duration']} | [B站]({rec['url']}) |"
         )
     index_lines.append("")
 
     index_path = dest_dir / "00_课程总目录.md"
     index_path.write_text("\n".join(index_lines), encoding="utf-8")
 
-    return {
+    result: dict[str, Any] = {
         "kind": outline["kind"],
         "title": outline.get("title") or "",
         "output_dir": str(dest_dir),
         "index_file": str(index_path),
+        "manifest_file": str(manifest_path),
         "total_items": outline["total_items"],
-        "exported_count": len(exported),
-        "files": [rec["file"] for rec in exported],
+        "exported_count": exported_now,
+        "skipped_existing": skipped_existing,
+        "synced_total": len(combined_records),
+        "incremental": incremental,
+        "files": [Path(rec["file"]).name for rec in processed],
     }
+    if anki_info:
+        result["anki_csv_path"] = anki_info["path"]
+        result["anki_card_count"] = anki_info["card_count"]
+    return result

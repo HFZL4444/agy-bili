@@ -11,6 +11,8 @@
 
 English | [简体中文](README.zh-CN.md)
 
+![agy-bili 15s Workflow Demo](docs/demo.gif)
+
 ![agy-bili Transcript-First Pipeline](docs/architecture.svg)
 
 Sending a `b23.tv` or `bilibili.com` link to an AI coding agent normally hits three walls: logged-out browser players cap playback at 30 seconds and hide recent comments, overseas VPN proxies trigger Bilibili `-352` / `-412` rate limits, and feeding raw video burns huge multimodal token quotas.
@@ -33,6 +35,13 @@ Sending a `b23.tv` or `bilibili.com` link to an AI coding agent normally hits th
   - Search Bilibili videos by keyword (`relevance` / `latest` / `views` / `favorites`).
   - Pull your **Watch History (`history`)** ("summarize the video I just watched on Bilibili!"), **Watch Later (`toview`)**, **Favorites (`fav`)**, or any **UP uploader's (`user`)** recent uploads.
   - Export Obsidian/Notion-ready Markdown notes (`agy-bili note <url> -o note.md`) with YAML frontmatter, official AI summary, chapters, timestamped subtitles, and comments.
+- **Illustrated Study Pack, Incremental Sync, Anki Flashcards & Read-Only Favorites Export (`v0.7.0`)**:
+  - Export single videos or full multi-P/collection folders with embedded deduplicated PPT slides (`--with-slides`), danmaku highlight timestamps (`--with-peaks`), and UTF-8-SIG Anki flashcards (`--anki-csv`).
+  - Incremental `manifest.json` tracking skips previously exported parts when an ongoing course adds new episodes and regenerates `00_课程总目录.md` automatically.
+  - Export any Bilibili Favorites folder read-only (`agy-bili export-fav <media_id> --format md|csv|json`).
+- **Unified Structured Error Envelopes & Automated Token/Memory/Latency Gate**:
+  - All 9 MCP tools return deterministic `{"ok":false,"error_code":...,"retryable":bool,"error":...,"repair_hint":...}` envelopes so agents avoid blind retry loops.
+  - `python scripts/release_check.py` (enforced in CI) benchmarks MCP schema bytes, follow-up paging token pruning (`-88.8%`), idle RSS, peak heap, and cache/FTS5/slides latencies.
 - **Zero-Friction Auto-Bootstrap & 100% Read-Only**: Ships an auto-bootstrapping MCP launcher (`scripts/run_mcp.py`) so even direct `git clone` or AGY Market GitHub installs bootstrap their isolated `.venv` automatically on first run. Zero write/bot actions, sub-500-byte `rules/AGENTS.md`.
 
 ### Live Storyboard Contact-Sheet Preview (`bili_media(mode="storyboard", count=6)`)
@@ -72,17 +81,24 @@ Then sign in once from your terminal (or ask Antigravity to run `bili_login(acti
 
 Scan the QR code with the Bilibili mobile app, confirm on your phone, and you're done.
 
-## Using with Any Standard MCP Client (Claude Code / Codex / Cursor)
+## Using with Any Standard MCP Client (Claude Code / Codex / Cursor / Windsurf)
 
 ```bash
-# Run directly with uvx (after PyPI release) or install via pip
-pip install agy-bili
-# Or from source:
-pip install -e .
+# Install via PyPI (or run directly via uvx)
+pip install -U agy-bili
 ```
 
-Add to your MCP config:
+- **Claude Code**:
+```bash
+claude mcp add agy-bili -- uvx --from agy-bili agy-bili-mcp
+```
 
+- **OpenAI Codex CLI**:
+```bash
+codex mcp add agy-bili -- uvx --from agy-bili agy-bili-mcp
+```
+
+- **Cursor / Windsurf / Generic MCP JSON** (`mcp.json` / `mcp_config.json`):
 ```json
 {
   "mcpServers": {
@@ -94,7 +110,12 @@ Add to your MCP config:
 }
 ```
 
-Or if installed via `pip install agy-bili`, set `"command": "agy-bili-mcp"` (and run `agy-bili ui` anytime to open the local visual workbench).
+Or if installed via `pip install agy-bili`, set `"command": "agy-bili-mcp"`, run `agy-bili ui` anytime for the local visual workbench, or run CLI study exports directly:
+
+```bash
+agy-bili note <URL> --all-parts --with-slides --with-peaks --anki-csv
+agy-bili export-fav <MEDIA_ID_OR_URL> --format md
+```
 
 ## MCP Tools
 
@@ -121,12 +142,13 @@ Browse `agy-bili`'s tools, quality score, and test it online with [MCP Inspector
 
 [![agy-bili MCP server](https://glama.ai/mcp/servers/HFZL4444/agy-bili/badges/card.svg)](https://glama.ai/mcp/servers/HFZL4444/agy-bili)
 
-## Development
+## Development & Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture guardrails and PR guidelines.
 
 ```bash
 pip install -e ".[dev]"
-ruff check src tests scripts
-pytest -v
+python scripts/release_check.py
 ```
 
 ## License
