@@ -114,6 +114,7 @@ def get_proxy_settings() -> dict[str, Any]:
 def make_httpx_client(
     *,
     headers: dict[str, str] | None = None,
+    cookies: httpx.Cookies | None = None,
     timeout: float = 20.0,
     follow_redirects: bool = True,
 ) -> httpx.AsyncClient:
@@ -125,6 +126,8 @@ def make_httpx_client(
         "follow_redirects": follow_redirects,
         "trust_env": cfg["trust_env"],
     }
+    if cookies is not None:
+        kwargs["cookies"] = cookies
     if cfg["proxy"]:
         kwargs["proxy"] = cfg["proxy"]
     return httpx.AsyncClient(**kwargs)
@@ -275,10 +278,13 @@ class AuthManager:
         if st.cookies:
             merged.update(st.cookies)
         headers = dict(DEFAULT_HEADERS)
-        if merged:
-            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in merged.items() if v)
+        jar = httpx.Cookies()
+        for k, v in merged.items():
+            if v:
+                jar.set(k, v, domain=".bilibili.com", path="/")
         return make_httpx_client(
             headers=headers,
+            cookies=jar if merged else None,
             follow_redirects=True,
             timeout=timeout,
         )

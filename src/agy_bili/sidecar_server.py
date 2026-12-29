@@ -23,9 +23,10 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 from agy_bili import __version__
+from agy_bili.auth import make_httpx_client
 from agy_bili.client import BiliClient
 from agy_bili.errors import classify_error
 
@@ -581,12 +582,22 @@ class SidecarApp:
         return Handler
 
     async def _fetch_thumb(self, url: str) -> tuple[bytes, str]:
-        state = self.client.auth.load_state()
-        async with self.client.auth.build_client(state, timeout=12.0) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            ctype = resp.headers.get("content-type", "image/jpeg").split(";", 1)[0].strip()
-            return resp.content, ctype
+        current = url
+        async with make_httpx_client(timeout=12.0, follow_redirects=False) as client:
+            for _ in range(4):
+                if not _is_allowed_thumb_url(current):
+                    raise ValueError(f"Disallowed image host: {current!r}")
+                resp = await client.get(current)
+                if resp.is_redirect:
+                    loc = (resp.headers.get("location") or "").strip()
+                    if not loc:
+                        break
+                    current = urljoin(current, loc)
+                    continue
+                resp.raise_for_status()
+                ctype = resp.headers.get("content-type", "image/jpeg").split(";", 1)[0].strip()
+                return resp.content, ctype
+        raise RuntimeError("Too many redirects while fetching thumbnail.")
 
     async def _inspect_target(self, url: str, *, page: int | None = None) -> dict[str, Any]:
         extracted = await self.client.extract_video(url, page=page, overview=True, max_chars=3000)

@@ -140,7 +140,7 @@ async def _resolve_series_target(
     if direct is not None:
         return direct
 
-    resolved = await resolve_any_target(url_or_id, client=client)
+    resolved = await resolve_any_target(url_or_id, client=None)
     if resolved.series is not None:
         return resolved.series
     if resolved.video is not None:

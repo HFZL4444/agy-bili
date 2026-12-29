@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -45,6 +46,7 @@ from agy_bili.series import (
 from agy_bili.space import fetch_bangumi_readonly, fetch_space_radar
 from agy_bili.transcript import SubtitleCue, slice_transcript
 from agy_bili.url_utils import (
+    extract_url_from_text,
     format_timestamp,
     parse_media_id,
     parse_mid,
@@ -129,8 +131,21 @@ def _resolve_rank_rid(target: str | int | None) -> int:
 
 
 def _is_shortlink(url_or_id: str) -> bool:
-    low = (url_or_id or "").lower()
-    return "b23.tv" in low or "bili2233.cn" in low
+    extracted = extract_url_from_text(url_or_id)
+    if not extracted.startswith(("http://", "https://")):
+        return False
+    host = (urlparse(extracted).hostname or "").strip().lower().rstrip(".")
+    return any(
+        host == dom or host.endswith("." + dom)
+        for dom in ("b23.tv", "bili2233.cn", "acg.tv")
+    )
+
+
+def _get_ffmpeg_concurrency() -> int:
+    raw = (os.environ.get("AGY_BILI_FFMPEG_CONCURRENCY") or "").strip()
+    if raw.isdigit():
+        return max(1, min(int(raw), 8))
+    return 4
 
 
 def _fmt_unix(ts: int | float | None) -> str:
@@ -433,9 +448,9 @@ class BiliClient:
                         return self._apply_asr_cache_if_empty(cached)
 
         self._maybe_cleanup_storage()
+        target = await resolve_video_target(url_or_id, page_override=page, client=None)
         state, refresh_info = await self.auth.ensure_fresh_session()
         async with await self._build_authed_client(state, timeout=20.0) as client:
-            target = await resolve_video_target(url_or_id, page_override=page, client=client)
             cache_id = f"video_{target.bvid or target.aid}_p{target.page}{lang_tag}"
             if not refresh_cache:
                 cached = self._read_cache(cache_id)
@@ -665,12 +680,7 @@ class BiliClient:
         refresh_cache: bool = False,
     ) -> dict[str, Any]:
         """Extract video metadata/transcript, or auto-route Bilibili dynamic/Opus, column article, or collection."""
-        if _is_shortlink(url_or_id):
-            state, _ = await self.auth.ensure_fresh_session()
-            async with await self._build_authed_client(state, timeout=15.0) as client:
-                resolved = await resolve_any_target(url_or_id, page_override=page, client=client)
-        else:
-            resolved = await resolve_any_target(url_or_id, page_override=page, client=None)
+        resolved = await resolve_any_target(url_or_id, page_override=page, client=None)
 
         if resolved.kind in ("opus", "article") and resolved.post is not None:
             post = await fetch_opus_post(
@@ -1003,9 +1013,7 @@ class BiliClient:
         replies_per_comment: int = 3,
     ) -> dict[str, Any]:
         """Fetch pinned, hot, or latest comments + nested replies for a video, dynamic/Opus, or column article."""
-        state, _ = await self.auth.ensure_fresh_session()
-        async with await self._build_authed_client(state, timeout=15.0) as client:
-            resolved = await resolve_any_target(url_or_id, client=client)
+        resolved = await resolve_any_target(url_or_id, client=None)
 
         if resolved.kind in ("opus", "article") and resolved.post is not None:
             post = await fetch_opus_post(
@@ -1578,7 +1586,7 @@ class BiliClient:
                 ts_list = [round(win_start + i * step, 2) for i in range(sample_n)]
 
             scale_w = 640 if mode in ("peaks", "slides") else 480
-            ff_sem = asyncio.Semaphore(4)
+            ff_sem = asyncio.Semaphore(_get_ffmpeg_concurrency())
 
             async def _capture_tile(idx: int, sec: float) -> tuple[int, float, Path] | None:
                 tile_jpg = out_dir / f"_tile_{mode}_{idx}_{int(round(sec))}s.jpg"
@@ -2191,12 +2199,7 @@ class BiliClient:
         asset_prefix: str | None = None,
     ) -> dict[str, Any]:
         """Render an Obsidian/Notion-ready Markdown note with optional PPT slides, danmaku peaks, and Anki CSV."""
-        if _is_shortlink(url_or_id):
-            state, _ = await self.auth.ensure_fresh_session()
-            async with await self._build_authed_client(state, timeout=15.0) as client:
-                resolved = await resolve_any_target(url_or_id, page_override=page, client=client)
-        else:
-            resolved = await resolve_any_target(url_or_id, page_override=page, client=None)
+        resolved = await resolve_any_target(url_or_id, page_override=page, client=None)
 
         if resolved.kind in ("opus", "article") and resolved.post is not None:
             post = await fetch_opus_post(

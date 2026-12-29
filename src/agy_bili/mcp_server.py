@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 try:
@@ -59,6 +61,26 @@ def _compact_payload(obj: Any) -> Any:
 
 def _to_json(data: Any) -> str:
     return json.dumps(_compact_payload(data), ensure_ascii=False, separators=(",", ":"))
+
+
+def _validate_mcp_output_dir(output_dir: str | None, data_dir: Path) -> str | None:
+    """Constrain MCP note export writes to `~/.agy-bili/notes` or `$AGY_BILI_EXPORT_ROOTS`."""
+    if not output_dir or not output_dir.strip():
+        return None
+    target = Path(output_dir).expanduser().resolve()
+    allowed_roots: list[Path] = [(data_dir / "notes").resolve()]
+    extra = (os.environ.get("AGY_BILI_EXPORT_ROOTS") or "").strip()
+    if extra:
+        for entry in extra.split(os.pathsep):
+            e = entry.strip()
+            if e:
+                allowed_roots.append(Path(e).expanduser().resolve())
+    if any(target == root or target.is_relative_to(root) for root in allowed_roots):
+        return str(target)
+    raise ValueError(
+        "MCP export_notes output_dir must stay inside `~/.agy-bili/notes` "
+        "(or a directory listed in AGY_BILI_EXPORT_ROOTS)."
+    )
 
 
 @mcp.tool()
@@ -137,13 +159,19 @@ async def bili_series(
 ) -> str:
     """Multi-part/collection engine: 'outline', 'search' (cross-P subtitles), or 'export_notes' (incremental Obsidian/slides/Anki)."""
     try:
-        res = await _get_client().extract_series(
+        client = _get_client()
+        safe_out_dir = (
+            _validate_mcp_output_dir(output_dir, client.data_dir)
+            if mode.strip().lower() == "export_notes"
+            else None
+        )
+        res = await client.extract_series(
             url,
             mode=mode,
             query=query,
             start_index=start_index,
             max_items=max_items,
-            output_dir=output_dir,
+            output_dir=safe_out_dir,
             include_comments=include_comments,
             incremental=incremental,
             with_slides=with_slides,

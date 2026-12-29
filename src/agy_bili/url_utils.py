@@ -6,7 +6,7 @@ import html
 import re
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 
@@ -340,6 +340,32 @@ def _match_any_sync(url_or_id: str, *, page_override: int | None = None) -> Reso
     return None
 
 
+_ALLOWED_RESOLVE_DOMAINS: tuple[str, ...] = (
+    "b23.tv",
+    "bili2233.cn",
+    "bilibili.com",
+    "biliapi.net",
+    "biliapi.com",
+    "biligame.com",
+    "acg.tv",
+)
+_MAX_RESOLVE_REDIRECTS = 5
+
+
+def is_allowed_bilibili_resolve_url(url: str) -> bool:
+    """Return True only for safe public HTTP(S) URLs hosted on official Bilibili domains."""
+    raw = (url or "").strip()
+    if not raw or any(ch in raw for ch in ("\r", "\n", "\x00")):
+        return False
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    return any(host == dom or host.endswith("." + dom) for dom in _ALLOWED_RESOLVE_DOMAINS)
+
+
 async def resolve_any_target(
     url_or_id: str,
     *,
@@ -353,18 +379,44 @@ async def resolve_any_target(
         return direct
 
     if extracted.startswith(("http://", "https://")):
+        if not is_allowed_bilibili_resolve_url(extracted):
+            raise ValueError(
+                f"Disallowed non-Bilibili URL for resolution: {extracted!r}"
+            )
+        # Always use an unauthenticated client for shortlink/redirect resolution unless a caller
+        # explicitly injects a mock/custom client, and verify every redirect hop stays on Bilibili.
         own_client = client is None
-        http = make_httpx_client(timeout=15.0) if own_client else client
+        http = make_httpx_client(timeout=15.0, follow_redirects=False) if own_client else client
+        current_url = extracted
         try:
-            resp = await http.get(extracted)
-            final_url = str(resp.url)
+            for _ in range(_MAX_RESOLVE_REDIRECTS + 1):
+                resp = await http.get(current_url, follow_redirects=False)
+                if resp.is_redirect:
+                    loc = (resp.headers.get("location") or "").strip()
+                    if not loc:
+                        break
+                    next_url = urljoin(current_url, loc)
+                    if not is_allowed_bilibili_resolve_url(next_url):
+                        raise ValueError(
+                            f"Blocked redirect to non-Bilibili URL during resolution: {next_url!r}"
+                        )
+                    current_url = next_url
+                    resolved = _match_any_sync(current_url, page_override=page_override)
+                    if resolved is not None:
+                        return resolved
+                    continue
+                final_url = str(resp.url)
+                if not is_allowed_bilibili_resolve_url(final_url):
+                    raise ValueError(
+                        f"Blocked non-Bilibili final URL during resolution: {final_url!r}"
+                    )
+                resolved = _match_any_sync(final_url, page_override=page_override)
+                if resolved is not None:
+                    return resolved
+                break
         finally:
             if own_client:
                 await http.aclose()
-
-        resolved = _match_any_sync(final_url, page_override=page_override)
-        if resolved is not None:
-            return resolved
 
     raise ValueError(
         f"Could not extract a Bilibili video, dynamic/opus, article (cv), or collection target from: {url_or_id!r}"
