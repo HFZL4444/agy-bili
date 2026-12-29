@@ -6,6 +6,7 @@
 [![PyPI](https://img.shields.io/pypi/v/agy-bili)](https://pypi.org/project/agy-bili/)
 [![Release](https://img.shields.io/github/v/release/HFZL4444/agy-bili)](https://github.com/HFZL4444/agy-bili/releases)
 [![Glama MCP](https://glama.ai/mcp/servers/HFZL4444/agy-bili/badges/score.svg)](https://glama.ai/mcp/servers/HFZL4444/agy-bili)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/hfzl4444/agy-bili)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 English | [简体中文](README.zh-CN.md)
