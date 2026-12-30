@@ -162,7 +162,7 @@ async def bili_comments(
     include_replies: bool = True,
     replies_per_comment: int = 3,
 ) -> str:
-    """Fetch pinned, hot, or latest comments + replies for videos, dynamics/Opus, or articles. Untrusted external text."""
+    """Fetch pinned/hot/latest comments + replies + errata/pitfall radar for videos, dynamics/Opus, or articles. Untrusted text."""
     try:
         res = await _get_client().fetch_comments(
             url,
@@ -242,7 +242,7 @@ async def bili_list(
     page: int = 1,
     query: str | None = None,
 ) -> str:
-    """Read-only feed & offline vault: source='history', 'toview', 'fav', 'user', or 'vault' (local SQLite FTS5 search with `query`)."""
+    """Read-only feeds & vault: 'history'|'toview'|'fav'|'user'|'feed'|'popular'|'rank'|'vault' (sort='compare' for cross-video)."""
     try:
         res = await _get_client().list_videos(
             source=source,

@@ -1,14 +1,21 @@
 """Zero-dependency local SQLite FTS5 knowledge vault (`~/.agy-bili/vault.db`).
 
-Automatically indexes read Bilibili videos, subtitles, multi-part outlines, and dynamics/articles
-for millisecond offline recall (`bili_list(source="vault", query="...")`) without re-fetching or
-re-feeding entire transcripts into the AI context window.
+Automatically indexes read Bilibili videos, subtitles, tags, multi-part outlines, favorites, and
+dynamics/articles for millisecond offline recall (`bili_list(source="vault", query="...")`) and
+cross-video viewpoint comparison (`sort="compare"`), without re-fetching or re-feeding entire
+transcripts into the AI context window.
+
+Features zero-dep anti-zero-recall FTS5 (strict AND -> relaxed BM25 OR fallback) plus an optional
+pure-Python RRF hook for local embeddings (`fastembed` / Ollama) when explicitly enabled.
 
 Disable anytime with `AGY_BILI_VAULT=0`.
 """
 
 from __future__ import annotations
 
+import importlib.util
+import json
+import math
 import os
 import re
 import sqlite3
@@ -18,10 +25,34 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from agy_bili.url_utils import format_timestamp
+from agy_bili.url_utils import format_timestamp, parse_timestamp
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+")
+_STOP_CJK = frozenset(
+    {
+        "的",
+        "了",
+        "和",
+        "与",
+        "或",
+        "是",
+        "在",
+        "有",
+        "什么",
+        "怎么",
+        "如何",
+        "区别",
+        "以及",
+        "关于",
+        "哪个",
+        "哪些",
+        "一下",
+        "视频",
+        "讲过",
+        "看过",
+    }
+)
 
 
 def is_vault_enabled() -> bool:
@@ -47,55 +78,189 @@ def _build_search_tokens(text: str) -> str:
     return " ".join(tokens)
 
 
-def _fts_query_from_user_text(query: str) -> str:
-    toks = _build_search_tokens(query).split()
+def _query_terms(query: str, *, max_terms: int = 12) -> list[str]:
+    """Extract deduplicated search tokens while trimming low-signal Chinese filler particles."""
+    cleaned = query.strip()
+    for filler in _STOP_CJK:
+        if len(filler) >= 2 and filler in cleaned and len(cleaned) > len(filler) + 2:
+            cleaned = cleaned.replace(filler, " ")
+    toks = _build_search_tokens(cleaned).split()
     if not toks:
-        return ""
-    # Deduplicate while preserving order, cap terms to avoid huge FTS expressions
+        toks = _build_search_tokens(query).split()
     uniq: list[str] = []
     for t in toks:
+        if t in _STOP_CJK and len(toks) > 2:
+            continue
         if t not in uniq:
             uniq.append(t)
-        if len(uniq) >= 12:
+        if len(uniq) >= max_terms:
             break
-    return " AND ".join(f'"{t}"' for t in uniq)
+    return uniq
 
 
-def _extract_matching_lines(body_text: str, query: str, *, max_hits: int = 3, max_chars: int = 180) -> list[dict[str, str]]:
-    """Extract compact snippets matching `query`, prioritizing timestamped subtitle cues."""
+def _fts_query_from_user_text(query: str, *, operator: str = "AND") -> str:
+    uniq = _query_terms(query, max_terms=12)
+    if not uniq:
+        return ""
+    op = " OR " if operator.upper() == "OR" else " AND "
+    return op.join(f'"{t}"' for t in uniq)
+
+
+def _extract_matching_lines(
+    body_text: str,
+    query: str,
+    *,
+    max_hits: int = 3,
+    max_chars: int = 180,
+) -> list[dict[str, str]]:
+    """Extract compact snippets matching `query`, prioritizing timestamped cues with highest token overlap."""
     q = query.strip()
     if not q or not body_text:
         return []
     q_low = q.lower()
-    terms = [t for t in q_low.split() if t]
-    timed_hits: list[dict[str, str]] = []
-    plain_hits: list[dict[str, str]] = []
-    for line in body_text.splitlines():
+    raw_parts = [t for t in re.split(r"[\s,，。？！?!、/|]+", q_low) if t]
+    # Also include 2-char CJK bigrams for conversational Chinese queries
+    token_terms = _query_terms(q, max_terms=10)
+    match_terms = list(dict.fromkeys(raw_parts + token_terms))
+
+    scored_timed: list[tuple[int, int, dict[str, str]]] = []
+    scored_plain: list[tuple[int, int, dict[str, str]]] = []
+
+    for idx, line in enumerate(body_text.splitlines()):
         s = line.strip()
         if not s:
             continue
         low = s.lower()
-        if q_low in low or (len(terms) > 1 and all(t in low for t in terms)):
-            ts = ""
-            snippet = s
-            if s.startswith("[") and "]" in s[:12]:
-                close = s.index("]")
-                ts = s[1:close]
-                snippet = s[close + 1 :].strip()
-            if len(snippet) > max_chars:
-                snippet = snippet[:max_chars] + "..."
-            entry = {"time": ts, "snippet": snippet}
-            if ts and ":" in ts:
-                timed_hits.append(entry)
-                if len(timed_hits) >= max_hits:
-                    break
-            elif len(plain_hits) < max_hits:
-                plain_hits.append(entry)
-    return (timed_hits + plain_hits)[:max_hits]
+        score = 0
+        if q_low in low:
+            score += 100
+        elif len(raw_parts) > 1 and all(t in low for t in raw_parts):
+            score += 60
+        else:
+            hits_cnt = sum(1 for t in match_terms if len(t) >= 2 and t in low)
+            if hits_cnt == 0 and len(q_low) == 1 and q_low in low:
+                hits_cnt = 1
+            if hits_cnt == 0:
+                continue
+            score += hits_cnt * 10
+
+        ts = ""
+        snippet = s
+        if s.startswith("[") and "]" in s[:12]:
+            close = s.index("]")
+            ts = s[1:close]
+            snippet = s[close + 1 :].strip()
+        if len(snippet) > max_chars:
+            snippet = snippet[: max_chars - 1].rstrip() + "…"
+        entry = {"time": ts, "snippet": snippet}
+        if ts and ":" in ts:
+            scored_timed.append((score, -idx, entry))
+        else:
+            scored_plain.append((score, -idx, entry))
+
+    scored_timed.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    scored_plain.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    out = [e for _, _, e in scored_timed[:max_hits]]
+    if len(out) < max_hits:
+        out.extend(e for _, _, e in scored_plain[: max_hits - len(out)])
+    return out
+
+
+def _cosine_sim(a: list[float], b: list[float]) -> float:
+    if not a or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
+
+
+def fuse_rrf(
+    primary_ids: list[str],
+    secondary_ids: list[str],
+    *,
+    k: int = 60,
+) -> list[str]:
+    """Reciprocal Rank Fusion merging FTS5 BM25 ranks with optional local semantic vector ranks."""
+    scores: dict[str, float] = {}
+    for rank, doc_id in enumerate(primary_ids, start=1):
+        scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (k + rank)
+    for rank, doc_id in enumerate(secondary_ids, start=1):
+        scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (k + rank)
+    return [doc_id for doc_id, _ in sorted(scores.items(), key=lambda kv: kv[1], reverse=True)]
+
+
+def detect_local_embedder() -> dict[str, Any]:
+    """Probe optional zero-cloud local embedding backends without importing heavy packages."""
+    has_fastembed = importlib.util.find_spec("fastembed") is not None
+    ollama_model = (os.environ.get("AGY_BILI_OLLAMA_EMBED_MODEL") or "").strip()
+    if has_fastembed:
+        backend = "fastembed"
+    elif ollama_model:
+        backend = f"ollama:{ollama_model}"
+    else:
+        backend = "none"
+    return {
+        "available": backend != "none",
+        "backend": backend,
+        "fastembed": has_fastembed,
+        "ollama_model": ollama_model,
+    }
+
+
+def _embed_text_optional(text: str) -> tuple[str, list[float]] | None:
+    """Compute a local embedding only when `fastembed` or Ollama embed model is explicitly installed."""
+    snippet = (text or "").strip()[:1500]
+    if not snippet:
+        return None
+    if importlib.util.find_spec("fastembed") is not None:
+        try:
+            from fastembed import TextEmbedding  # type: ignore[import-not-found]
+
+            model_name = (os.environ.get("AGY_BILI_EMBED_MODEL") or "BAAI/bge-small-zh-v1.5").strip()
+            embedder = TextEmbedding(model_name=model_name)
+            vec = next(iter(embedder.embed([snippet])))
+            return model_name, [float(x) for x in vec]
+        except Exception:
+            return None
+
+    ollama_model = (os.environ.get("AGY_BILI_OLLAMA_EMBED_MODEL") or "").strip()
+    if ollama_model:
+        try:
+            import urllib.request
+
+            host = (os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434").rstrip("/")
+            req = urllib.request.Request(
+                f"{host}/api/embeddings",
+                data=json.dumps({"model": ollama_model, "prompt": snippet}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                emb = data.get("embedding")
+                if isinstance(emb, list) and emb:
+                    return f"ollama:{ollama_model}", [float(x) for x in emb]
+        except Exception:
+            return None
+    return None
+
+
+def _jump_url_with_time(base_url: str, ts_text: str) -> str:
+    if not base_url or not ts_text or ":" not in ts_text:
+        return base_url
+    try:
+        sec = max(0, int(round(parse_timestamp(ts_text))))
+    except Exception:
+        return base_url
+    sep = "&" if "?" in base_url else "?"
+    return f"{base_url}{sep}t={sec}"
 
 
 class KnowledgeVault:
-    """Local SQLite FTS5 store for read Bilibili videos, dynamics, articles, and series."""
+    """Local SQLite FTS5 store for read Bilibili videos, dynamics, articles, favorites, and series."""
 
     def __init__(self, data_dir: Path) -> None:
         self.db_path = data_dir / "vault.db"
@@ -126,6 +291,7 @@ class KnowledgeVault:
                     url TEXT NOT NULL DEFAULT '',
                     pubdate TEXT NOT NULL DEFAULT '',
                     duration TEXT NOT NULL DEFAULT '',
+                    tags TEXT NOT NULL DEFAULT '',
                     body_text TEXT NOT NULL DEFAULT '',
                     updated_at REAL NOT NULL
                 );
@@ -136,8 +302,19 @@ class KnowledgeVault:
                     body_tok,
                     tokenize='unicode61'
                 );
+                CREATE TABLE IF NOT EXISTS doc_vectors (
+                    doc_id TEXT PRIMARY KEY,
+                    model TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    vec_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                );
                 """
             )
+            # Seamless migration for pre-v0.9.0 vault.db files lacking `tags`
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(documents)").fetchall()}
+            if "tags" not in cols:
+                conn.execute("ALTER TABLE documents ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
 
     def upsert_document(
         self,
@@ -149,19 +326,26 @@ class KnowledgeVault:
         url: str = "",
         pubdate: str = "",
         duration: str = "",
+        tags: list[str] | str | None = None,
         body_text: str = "",
     ) -> None:
         if not is_vault_enabled() or not doc_id:
             return
         now = time.time()
-        title_tok = _build_search_tokens(title)
+        if isinstance(tags, list):
+            clean_tags = [str(t).strip() for t in tags if str(t).strip()][:8]
+            tags_str = ",".join(dict.fromkeys(clean_tags))
+        else:
+            tags_str = str(tags or "").strip()
+
+        title_tok = _build_search_tokens(f"{title} {tags_str.replace(',', ' ')}")
         author_tok = _build_search_tokens(author)
         body_tok = _build_search_tokens(body_text[:120000])
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO documents(doc_id, kind, title, author, url, pubdate, duration, body_text, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO documents(doc_id, kind, title, author, url, pubdate, duration, tags, body_text, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(doc_id) DO UPDATE SET
                     kind=excluded.kind,
                     title=excluded.title,
@@ -169,15 +353,35 @@ class KnowledgeVault:
                     url=excluded.url,
                     pubdate=excluded.pubdate,
                     duration=excluded.duration,
+                    tags=excluded.tags,
                     body_text=excluded.body_text,
                     updated_at=excluded.updated_at
                 """,
-                (doc_id, kind, title, author, url, pubdate, duration, body_text[:120000], now),
+                (doc_id, kind, title, author, url, pubdate, duration, tags_str, body_text[:120000], now),
             )
             conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (doc_id,))
             conn.execute(
                 "INSERT INTO documents_fts(doc_id, title_tok, author_tok, body_tok) VALUES (?, ?, ?, ?)",
                 (doc_id, title_tok, author_tok, body_tok),
+            )
+
+    def upsert_vector(self, doc_id: str, model: str, vector: list[float]) -> None:
+        """Persist an optional local semantic embedding vector for `doc_id`."""
+        if not doc_id or not vector:
+            return
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO doc_vectors(doc_id, model, dim, vec_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(doc_id) DO UPDATE SET
+                    model=excluded.model,
+                    dim=excluded.dim,
+                    vec_json=excluded.vec_json,
+                    updated_at=excluded.updated_at
+                """,
+                (doc_id, model, len(vector), json.dumps(vector, separators=(",", ":")), now),
             )
 
     def index_video_bundle(self, bundle: dict[str, Any]) -> None:
@@ -207,6 +411,7 @@ class KnowledgeVault:
             url=str(bundle.get("url") or f"https://www.bilibili.com/video/{bvid}/?p={part}"),
             pubdate=str(bundle.get("pubdate") or ""),
             duration=str(bundle.get("duration_text") or ""),
+            tags=bundle.get("tags") or [],
             body_text="\n".join(lines),
         )
 
@@ -222,6 +427,7 @@ class KnowledgeVault:
             author=str(post.get("author") or ""),
             url=str(post.get("url") or ""),
             pubdate=str(post.get("pubdate") or ""),
+            tags=post.get("tags") or [],
             body_text=str(post.get("content") or ""),
         )
 
@@ -240,23 +446,188 @@ class KnowledgeVault:
                 author=str(item.get("uploader") or ""),
                 url=str(item.get("url") or f"https://www.bilibili.com/video/{bvid}/"),
                 duration=str(item.get("duration") or ""),
+                tags=[folder_title] if folder_title else [],
                 body_text=f"[收藏夹:{folder_title}] {item.get('title', '')} {item.get('uploader', '')}",
             )
             count += 1
         return count
 
-    def search(self, query: str | None = None, *, limit: int = 8) -> dict[str, Any]:
-        """Search local vault with FTS5 BM25 (returns compact Top-K hits only, never full dumps)."""
+    def _semantic_rank_ids(
+        self,
+        conn: sqlite3.Connection,
+        query: str,
+        *,
+        limit: int = 12,
+        query_vector: list[float] | None = None,
+    ) -> tuple[list[str], bool]:
+        """Rank stored vectors by cosine similarity if local embeddings are available."""
+        vec_rows = conn.execute("SELECT doc_id, model, vec_json FROM doc_vectors").fetchall()
+        if not vec_rows:
+            return [], False
+        qvec = query_vector
+        if qvec is None:
+            emb = _embed_text_optional(query)
+            if emb is None:
+                return [], False
+            _, qvec = emb
+
+        scored: list[tuple[float, str]] = []
+        for row in vec_rows:
+            try:
+                dvec = json.loads(row["vec_json"])
+                sim = _cosine_sim(qvec, dvec)
+                if sim > 0.2:
+                    scored.append((sim, str(row["doc_id"])))
+            except Exception:
+                continue
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [doc_id for _, doc_id in scored[:limit]], True
+
+    def _query_rows(
+        self,
+        conn: sqlite3.Connection,
+        q: str,
+        *,
+        lim: int,
+        kind: str | None = None,
+        author: str | None = None,
+        semantic: bool = False,
+        query_vector: list[float] | None = None,
+    ) -> tuple[list[sqlite3.Row], str]:
+        """Run strict AND FTS5 -> relaxed OR BM25 fallback -> LIKE fallback (+ optional semantic RRF)."""
+        filter_sql = ""
+        filter_params: list[Any] = []
+        if kind and kind.strip().lower() not in ("", "all"):
+            filter_sql += " AND d.kind = ?"
+            filter_params.append(kind.strip().lower())
+        if author and author.strip():
+            filter_sql += " AND d.author LIKE ?"
+            filter_params.append(f"%{author.strip()}%")
+
+        rows_by_id: dict[str, sqlite3.Row] = {}
+        fts_order: list[str] = []
+        match_mode = "fts5_and"
+
+        # 1. Strict AND FTS5 (highest precision)
+        fts_and = _fts_query_from_user_text(q, operator="AND")
+        if fts_and:
+            try:
+                strict_rows = conn.execute(
+                    f"""
+                    SELECT d.doc_id, d.kind, d.title, d.author, d.url, d.pubdate, d.duration, d.tags, d.body_text
+                    FROM documents_fts f
+                    JOIN documents d ON d.doc_id = f.doc_id
+                    WHERE documents_fts MATCH ? {filter_sql}
+                    ORDER BY bm25(documents_fts, 4.0, 2.0, 1.0)
+                    LIMIT ?
+                    """,
+                    (fts_and, *filter_params, lim),
+                ).fetchall()
+                for r in strict_rows:
+                    did = str(r["doc_id"])
+                    rows_by_id[did] = r
+                    fts_order.append(did)
+            except sqlite3.OperationalError:
+                pass
+
+        # 2. Anti-zero-recall relaxed OR BM25 fallback for multi-term / conversational queries
+        if len(fts_order) < min(3, lim):
+            fts_or = _fts_query_from_user_text(q, operator="OR")
+            if fts_or and fts_or != fts_and:
+                try:
+                    or_rows = conn.execute(
+                        f"""
+                        SELECT d.doc_id, d.kind, d.title, d.author, d.url, d.pubdate, d.duration, d.tags, d.body_text
+                        FROM documents_fts f
+                        JOIN documents d ON d.doc_id = f.doc_id
+                        WHERE documents_fts MATCH ? {filter_sql}
+                        ORDER BY bm25(documents_fts, 4.0, 2.0, 1.0)
+                        LIMIT ?
+                        """,
+                        (fts_or, *filter_params, lim),
+                    ).fetchall()
+                    if or_rows and not fts_order:
+                        match_mode = "fts5_relaxed_or"
+                    for r in or_rows:
+                        did = str(r["doc_id"])
+                        if did not in rows_by_id:
+                            rows_by_id[did] = r
+                            fts_order.append(did)
+                except sqlite3.OperationalError:
+                    pass
+
+        # 3. Substring LIKE fallback if FTS returned nothing
+        if not fts_order:
+            match_mode = "substring"
+            like = f"%{q}%"
+            like_rows = conn.execute(
+                f"""
+                SELECT d.doc_id, d.kind, d.title, d.author, d.url, d.pubdate, d.duration, d.tags, d.body_text
+                FROM documents d
+                WHERE (d.title LIKE ? OR d.author LIKE ? OR d.tags LIKE ? OR d.body_text LIKE ?) {filter_sql}
+                ORDER BY d.updated_at DESC
+                LIMIT ?
+                """,
+                (like, like, like, like, *filter_params, lim),
+            ).fetchall()
+            for r in like_rows:
+                did = str(r["doc_id"])
+                rows_by_id[did] = r
+                fts_order.append(did)
+
+        # 4. Optional local semantic RRF merge when explicitly requested
+        if semantic or query_vector is not None:
+            sem_ids, sem_used = self._semantic_rank_ids(conn, q, limit=lim, query_vector=query_vector)
+            if sem_used and sem_ids:
+                missing = [did for did in sem_ids if did not in rows_by_id]
+                if missing:
+                    placeholders = ",".join("?" for _ in missing)
+                    extra_rows = conn.execute(
+                        f"SELECT doc_id, kind, title, author, url, pubdate, duration, tags, body_text "
+                        f"FROM documents WHERE doc_id IN ({placeholders})",
+                        tuple(missing),
+                    ).fetchall()
+                    for r in extra_rows:
+                        rows_by_id[str(r["doc_id"])] = r
+                fused_ids = fuse_rrf(fts_order, sem_ids)
+                match_mode = "hybrid_rrf"
+                return [rows_by_id[did] for did in fused_ids if did in rows_by_id][:lim], match_mode
+
+        return [rows_by_id[did] for did in fts_order[:lim] if did in rows_by_id], match_mode
+
+    @staticmethod
+    def _split_tags(raw: str | None) -> list[str]:
+        return [t.strip() for t in str(raw or "").split(",") if t.strip()]
+
+    def search(
+        self,
+        query: str | None = None,
+        *,
+        limit: int = 8,
+        kind: str | None = None,
+        author: str | None = None,
+        semantic: bool = False,
+        query_vector: list[float] | None = None,
+    ) -> dict[str, Any]:
+        """Search local vault with anti-zero-recall FTS5 BM25 (returns compact Top-K hits only)."""
         lim = max(1, min(int(limit), 20))
         q = (query or "").strip()
 
         with self._connect() as conn:
             total_docs = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
             if not q:
+                where = "WHERE 1=1"
+                params: list[Any] = []
+                if kind and kind.strip().lower() not in ("", "all"):
+                    where += " AND kind = ?"
+                    params.append(kind.strip().lower())
+                if author and author.strip():
+                    where += " AND author LIKE ?"
+                    params.append(f"%{author.strip()}%")
                 rows = conn.execute(
-                    "SELECT doc_id, kind, title, author, url, pubdate, duration, updated_at "
-                    "FROM documents ORDER BY updated_at DESC LIMIT ?",
-                    (lim,),
+                    f"SELECT doc_id, kind, title, author, url, pubdate, duration, tags, updated_at "
+                    f"FROM documents {where} ORDER BY updated_at DESC LIMIT ?",
+                    (*params, lim),
                 ).fetchall()
                 return {
                     "source": "vault",
@@ -272,42 +643,21 @@ class KnowledgeVault:
                             "url": r["url"],
                             "pubdate": r["pubdate"],
                             "duration": r["duration"],
+                            "tags": self._split_tags(r["tags"]),
                         }
                         for r in rows
                     ],
                 }
 
-            fts_q = _fts_query_from_user_text(q)
-            rows = []
-            if fts_q:
-                try:
-                    rows = conn.execute(
-                        """
-                        SELECT d.doc_id, d.kind, d.title, d.author, d.url, d.pubdate, d.duration, d.body_text
-                        FROM documents_fts f
-                        JOIN documents d ON d.doc_id = f.doc_id
-                        WHERE documents_fts MATCH ?
-                        ORDER BY bm25(documents_fts, 4.0, 2.0, 1.0)
-                        LIMIT ?
-                        """,
-                        (fts_q, lim),
-                    ).fetchall()
-                except sqlite3.OperationalError:
-                    rows = []
-
-            # Substring fallback if FTS query returned nothing (e.g. partial token / symbols)
-            if not rows:
-                like = f"%{q}%"
-                rows = conn.execute(
-                    """
-                    SELECT doc_id, kind, title, author, url, pubdate, duration, body_text
-                    FROM documents
-                    WHERE title LIKE ? OR author LIKE ? OR body_text LIKE ?
-                    ORDER BY updated_at DESC
-                    LIMIT ?
-                    """,
-                    (like, like, like, lim),
-                ).fetchall()
+            rows, match_mode = self._query_rows(
+                conn,
+                q,
+                lim=lim,
+                kind=kind,
+                author=author,
+                semantic=semantic,
+                query_vector=query_vector,
+            )
 
             results: list[dict[str, Any]] = []
             for r in rows:
@@ -319,7 +669,9 @@ class KnowledgeVault:
                         "title": r["title"],
                         "author": r["author"],
                         "url": r["url"],
+                        "pubdate": r["pubdate"],
                         "duration": r["duration"],
+                        "tags": self._split_tags(r["tags"]),
                         "hits": hits,
                     }
                 )
@@ -327,18 +679,123 @@ class KnowledgeVault:
             return {
                 "source": "vault",
                 "query": q,
+                "match_mode": match_mode,
                 "total_indexed": total_docs,
                 "returned_count": len(results),
                 "results": results,
             }
 
+    def compare(
+        self,
+        query: str,
+        *,
+        limit: int = 6,
+        semantic: bool = False,
+        query_vector: list[float] | None = None,
+    ) -> dict[str, Any]:
+        """Aggregate matching moments across multiple watched videos/authors for side-by-side comparison."""
+        q = (query or "").strip()
+        if not q:
+            raise ValueError("Cross-video comparison requires a non-empty `query`.")
+        lim = max(2, min(int(limit), 12))
+
+        with self._connect() as conn:
+            total_docs = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+            rows, match_mode = self._query_rows(
+                conn,
+                q,
+                lim=min(lim * 2, 20),
+                semantic=semantic,
+                query_vector=query_vector,
+            )
+
+        # Diversify across distinct authors/videos first, sorted chronologically when comparing evolution
+        seen_authors: dict[str, int] = {}
+        picked_rows: list[sqlite3.Row] = []
+        overflow_rows: list[sqlite3.Row] = []
+        for r in rows:
+            auth = str(r["author"] or "unknown")
+            if seen_authors.get(auth, 0) < 2 and len(picked_rows) < lim:
+                seen_authors[auth] = seen_authors.get(auth, 0) + 1
+                picked_rows.append(r)
+            else:
+                overflow_rows.append(r)
+        while len(picked_rows) < lim and overflow_rows:
+            picked_rows.append(overflow_rows.pop(0))
+
+        entries: list[dict[str, Any]] = []
+        authors: list[str] = []
+        for r in picked_rows:
+            auth = str(r["author"] or "")
+            if auth and auth not in authors:
+                authors.append(auth)
+            base_url = str(r["url"] or "")
+            hits = _extract_matching_lines(r["body_text"], q, max_hits=3, max_chars=150)
+            points = [
+                {
+                    "time": h["time"],
+                    "jump_url": _jump_url_with_time(base_url, h["time"]),
+                    "snippet": h["snippet"],
+                }
+                for h in hits
+            ]
+            entries.append(
+                {
+                    "doc_id": r["doc_id"],
+                    "kind": r["kind"],
+                    "title": r["title"],
+                    "author": auth,
+                    "pubdate": r["pubdate"],
+                    "duration": r["duration"],
+                    "url": base_url,
+                    "tags": self._split_tags(r["tags"]),
+                    "points": points,
+                }
+            )
+
+        return {
+            "source": "vault_compare",
+            "query": q,
+            "match_mode": match_mode,
+            "total_indexed": total_docs,
+            "matched_videos": len(entries),
+            "distinct_authors": len(authors),
+            "authors": authors,
+            "entries": entries,
+        }
+
+    def browse(
+        self,
+        *,
+        kind: str | None = None,
+        author: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """Return filtered vault documents plus kind/author facet counts for the Second Brain board."""
+        res = self.search(None, limit=limit, kind=kind, author=author)
+        with self._connect() as conn:
+            kind_rows = conn.execute(
+                "SELECT kind, COUNT(*) AS cnt FROM documents GROUP BY kind ORDER BY cnt DESC"
+            ).fetchall()
+            author_rows = conn.execute(
+                "SELECT author, COUNT(*) AS cnt FROM documents WHERE author != '' "
+                "GROUP BY author ORDER BY cnt DESC LIMIT 12"
+            ).fetchall()
+        res["facets"] = {
+            "kinds": {str(r["kind"]): int(r["cnt"]) for r in kind_rows},
+            "authors": [{"name": str(r["author"]), "count": int(r["cnt"])} for r in author_rows],
+        }
+        return res
+
     def stats(self) -> dict[str, Any]:
         with self._connect() as conn:
             total = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+            vec_count = int(conn.execute("SELECT COUNT(*) FROM doc_vectors").fetchone()[0])
         size_kb = round(self.db_path.stat().st_size / 1024.0, 1) if self.db_path.is_file() else 0.0
         return {
             "enabled": is_vault_enabled(),
             "documents": total,
+            "vectors": vec_count,
             "size_kb": size_kb,
             "path": str(self.db_path),
         }
@@ -348,4 +805,5 @@ class KnowledgeVault:
             before = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
             conn.execute("DELETE FROM documents")
             conn.execute("DELETE FROM documents_fts")
+            conn.execute("DELETE FROM doc_vectors")
         return {"cleared": True, "removed_documents": before}

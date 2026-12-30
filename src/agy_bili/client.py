@@ -6,6 +6,7 @@ import asyncio
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -62,6 +63,69 @@ _CLEANUP_INTERVAL_SEC = 600.0
 _MEM_CACHE_MAX_ITEMS = 4
 _MEM_CACHE_TTL_SEC = 300.0
 _MAX_DESC_CHARS = 1500
+_HASHTAG_RE = re.compile(r"#([^#\n]{2,24})#")
+_RANK_RID_MAP: dict[str, int] = {
+    "": 0,
+    "all": 0,
+    "全站": 0,
+    "动画": 1,
+    "anime": 1,
+    "音乐": 3,
+    "music": 3,
+    "游戏": 4,
+    "game": 4,
+    "娱乐": 5,
+    "ent": 5,
+    "知识": 36,
+    "knowledge": 36,
+    "鬼畜": 119,
+    "kichiku": 119,
+    "时尚": 155,
+    "fashion": 155,
+    "生活": 160,
+    "life": 160,
+    "影视": 181,
+    "cinephile": 181,
+    "科技": 188,
+    "tech": 188,
+    "资讯": 202,
+    "news": 202,
+    "汽车": 223,
+    "car": 223,
+}
+
+
+def _extract_video_tags(view_data: dict[str, Any]) -> list[str]:
+    """Extract up to 5 compact tags from /view metadata with zero extra API calls."""
+    tags: list[str] = []
+    for field in ("tname_v2", "tname"):
+        val = str(view_data.get(field) or "").strip()
+        if val and val not in tags:
+            tags.append(val)
+    dyn = str(view_data.get("dynamic") or "")
+    for m in _HASHTAG_RE.findall(dyn):
+        cleaned = m.strip()
+        if cleaned and cleaned not in tags:
+            tags.append(cleaned)
+        if len(tags) >= 5:
+            break
+    return tags[:5]
+
+
+def _resolve_rank_rid(target: str | int | None) -> int:
+    if target is None:
+        return 0
+    raw = str(target).strip()
+    if not raw:
+        return 0
+    if raw.isdigit():
+        return int(raw)
+    key = raw.lower()
+    if key in _RANK_RID_MAP:
+        return _RANK_RID_MAP[key]
+    raise ValueError(
+        f"Unknown ranking category: {target!r}. Use numeric rid or one of: 全站, 知识, 科技, 游戏, 动画, 音乐, 生活, 影视, 资讯."
+    )
 
 
 def _is_shortlink(url_or_id: str) -> bool:
@@ -559,6 +623,7 @@ class BiliClient:
                     for idx, p in enumerate(pages_raw[:30])
                 ],
                 "ugc_season": ugc_season_brief,
+                "tags": _extract_video_tags(v),
                 "desc": raw_desc,
                 "stats": {
                     "view": int(stat.get("view") or 0),
@@ -675,6 +740,17 @@ class BiliClient:
         out.setdefault("content_type", "video")
         out["untrusted_content"] = True
         out["transcript"] = transcript_slice
+        if (
+            not overview
+            and not query
+            and at_sec is None
+            and cursor == 0
+            and int(bundle.get("duration_sec") or 0) >= 1800
+            and (transcript_slice.get("next_cursor") is not None or transcript_slice.get("truncated"))
+        ):
+            out["token_saving_tip"] = (
+                "Long video (>=30m): call with overview=True for outline first, or query/at_time to expand target sections."
+            )
         return out
 
     async def extract_series(
@@ -893,8 +969,11 @@ class BiliClient:
                 if targets:
                     await asyncio.gather(*(_hydrate_sub(t) for t in targets))
 
+            from agy_bili.errata import extract_comment_radar
+
+            radar = extract_comment_radar(pinned, comments, max_items=6)
             extra = meta or {}
-            return {
+            res_payload: dict[str, Any] = {
                 **extra,
                 "untrusted_content": True,
                 "oid": oid,
@@ -910,6 +989,9 @@ class BiliClient:
                     else "Anonymous mode may return fewer or older comments. Run bili_login for full latest comments."
                 ),
             }
+            if radar:
+                res_payload["radar"] = radar
+            return res_payload
 
     async def fetch_comments(
         self,
@@ -1730,6 +1812,13 @@ class BiliClient:
 
         if src == "vault":
             q_val = (query if query is not None else (str(target) if target is not None else "")).strip()
+            s_mode = sort.strip().lower()
+            if s_mode in ("compare", "matrix", "diff"):
+                if not q_val:
+                    raise ValueError("source='vault' with sort='compare' requires `query`.")
+                return self.vault.compare(q_val, limit=limit)
+            if s_mode == "semantic":
+                return self.vault.search(q_val or None, limit=limit, semantic=True)
             return self.vault.search(q_val or None, limit=limit)
 
         state, _ = await self.auth.ensure_fresh_session()
@@ -1932,8 +2021,145 @@ class BiliClient:
                     "videos": items,
                 }
 
+            if src == "feed":
+                if not state.is_logged_in:
+                    raise RuntimeError(
+                        "Following dynamic feed (`feed`) requires QR login. Run bili_login(action='start')."
+                    )
+                feed_params: dict[str, Any] = {"type": "video", "page": page}
+                host_mid: int | None = None
+                if target is not None and str(target).strip():
+                    host_mid = parse_mid(target)
+                    feed_params["host_mid"] = host_mid
+                resp = await client.get(
+                    "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all",
+                    params=feed_params,
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                if payload.get("code") != 0:
+                    raise RuntimeError(
+                        f"Bilibili following feed API error (code={payload.get('code')}): {payload.get('message')}"
+                    )
+                raw_items = (payload.get("data") or {}).get("items") or []
+                items = []
+                for entry in raw_items:
+                    mods = entry.get("modules") or {}
+                    auth_mod = mods.get("module_author") or {}
+                    dyn_mod = mods.get("module_dynamic") or {}
+                    arc = ((dyn_mod.get("major") or {}).get("archive")) or {}
+                    bvid = str(arc.get("bvid") or "")
+                    if not bvid:
+                        continue
+                    stat = arc.get("stat") or {}
+                    items.append(
+                        {
+                            "bvid": bvid,
+                            "url": f"https://www.bilibili.com/video/{bvid}/",
+                            "title": str(arc.get("title") or ""),
+                            "uploader": str(auth_mod.get("name") or ""),
+                            "mid": int(auth_mod.get("mid") or 0),
+                            "cover": _norm_cover(arc.get("cover")),
+                            "duration": str(arc.get("duration_text") or ""),
+                            "pubdate": _fmt_unix(auth_mod.get("pub_ts")) or str(auth_mod.get("pub_time") or ""),
+                            "views": str(stat.get("play") or ""),
+                        }
+                    )
+                    if len(items) >= limit:
+                        break
+                res_feed: dict[str, Any] = {
+                    "source": "feed",
+                    "page": page,
+                    "returned_count": len(items),
+                    "videos": items,
+                }
+                if host_mid is not None:
+                    res_feed["host_mid"] = host_mid
+                return res_feed
+
+            if src == "popular":
+                resp = await client.get(
+                    "https://api.bilibili.com/x/web-interface/popular",
+                    params={"pn": page, "ps": min(limit, 20)},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                if payload.get("code") != 0:
+                    raise RuntimeError(
+                        f"Bilibili popular API error (code={payload.get('code')}): {payload.get('message')}"
+                    )
+                raw_list = (payload.get("data") or {}).get("list") or []
+                items = []
+                for v in raw_list[:limit]:
+                    bvid = str(v.get("bvid") or "")
+                    owner = v.get("owner") or {}
+                    stat = v.get("stat") or {}
+                    reason = str((v.get("rcmd_reason") or {}).get("content") or "").strip()
+                    item_row: dict[str, Any] = {
+                        "bvid": bvid,
+                        "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else "",
+                        "title": str(v.get("title") or ""),
+                        "uploader": str(owner.get("name") or ""),
+                        "cover": _norm_cover(v.get("pic")),
+                        "duration": format_timestamp(float(v.get("duration") or 0)),
+                        "pubdate": _fmt_unix(v.get("pubdate")),
+                        "views": int(stat.get("view") or 0),
+                        "category": str(v.get("tname") or ""),
+                    }
+                    if reason:
+                        item_row["reason"] = reason
+                    items.append(item_row)
+                return {
+                    "source": "popular",
+                    "page": page,
+                    "returned_count": len(items),
+                    "videos": items,
+                }
+
+            if src == "rank":
+                rid = _resolve_rank_rid(target)
+                res = await self._wbi_get(
+                    client,
+                    "https://api.bilibili.com/x/web-interface/ranking/v2",
+                    {"rid": rid, "type": "all"},
+                )
+                if res.get("code") != 0:
+                    raise RuntimeError(
+                        f"Bilibili ranking API error (code={res.get('code')}): {res.get('message')}"
+                    )
+                raw_list = (res.get("data") or {}).get("list") or []
+                start = (page - 1) * limit
+                sliced = raw_list[start : start + limit]
+                items = []
+                for idx, v in enumerate(sliced, start=start + 1):
+                    bvid = str(v.get("bvid") or "")
+                    owner = v.get("owner") or {}
+                    stat = v.get("stat") or {}
+                    items.append(
+                        {
+                            "rank": idx,
+                            "bvid": bvid,
+                            "url": f"https://www.bilibili.com/video/{bvid}/" if bvid else "",
+                            "title": str(v.get("title") or ""),
+                            "uploader": str(owner.get("name") or ""),
+                            "cover": _norm_cover(v.get("pic")),
+                            "duration": format_timestamp(float(v.get("duration") or 0)),
+                            "pubdate": _fmt_unix(v.get("pubdate")),
+                            "views": int(stat.get("view") or 0),
+                            "category": str(v.get("tname") or ""),
+                        }
+                    )
+                return {
+                    "source": "rank",
+                    "rid": rid,
+                    "category": str(target or "全站"),
+                    "page": page,
+                    "returned_count": len(items),
+                    "videos": items,
+                }
+
         raise ValueError(
-            f"Unsupported list source: {source!r}. Use 'history', 'toview', 'fav', 'user', or 'vault'."
+            f"Unsupported list source: {source!r}. Use 'history', 'toview', 'fav', 'user', 'feed', 'popular', 'rank', or 'vault'."
         )
 
     async def export_favorites(
@@ -2121,6 +2347,16 @@ class BiliClient:
             try:
                 hot = await self.fetch_comments(bundle["bvid"], sort="hot", limit=comment_limit)
                 latest = await self.fetch_comments(bundle["bvid"], sort="latest", limit=comment_limit)
+                from agy_bili.errata import extract_comment_radar, render_errata_markdown
+
+                merged_radar = extract_comment_radar(
+                    hot.get("pinned", []),
+                    (hot.get("comments", []) or []) + (latest.get("comments", []) or []),
+                    max_items=6,
+                )
+                if merged_radar:
+                    lines.extend(render_errata_markdown(merged_radar))
+
                 lines += ["## 精选热评", ""]
                 for item in hot.get("pinned", []) + hot.get("comments", []):
                     lines.append(

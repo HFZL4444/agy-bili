@@ -45,6 +45,8 @@ BUDGETS: dict[str, float] = {
     "timeline_align_ms": 10.0,
     "transcript_slice_ms": 30.0,
     "vault_search_ms": 120.0,
+    "vault_compare_ms": 60.0,
+    "errata_radar_ms": 15.0,
     "slides_grid_ms": 1500.0,
     "cursor_followup_ratio": 0.30,  # cursor>0 metadata / cursor==0 metadata
 }
@@ -288,6 +290,28 @@ async def _bench_video_vault_and_wire() -> dict[str, Any]:
         vault_res = cli.vault.search("行政许可 考点编号K19", limit=8)
         vault_search_ms = (time.perf_counter() - tq0) * 1000.0
 
+        # 3b. Measure conversational relaxed recall & cross-video compare + errata radar
+        tc0 = time.perf_counter()
+        cmp_res = cli.vault.compare("行政许可设定权限与程序正当性有什么区别", limit=6)
+        vault_compare_ms = (time.perf_counter() - tc0) * 1000.0
+        if not cmp_res.get("entries"):
+            raise RuntimeError("Relaxed cross-video compare returned 0 entries on matching vault.")
+
+        from agy_bili.errata import extract_comment_radar
+
+        fake_comments = [
+            {"rpid": i, "author": f"u{i}", "likes": i * 3, "time": "2026-12-30", "content": f"普通水评第{i}条"}
+            for i in range(40)
+        ] + [
+            {"rpid": 901, "author": "课代表", "likes": 120, "time": "2026-12-30", "content": "课代表省流总结：05:10 行政许可设定权，12:30 勘误：2026年新法已修订！"},
+            {"rpid": 902, "author": "避坑侠", "likes": 45, "time": "2026-12-30", "content": "避坑提醒：第3步接口已失效，运行报错请改用新版参数。"},
+        ]
+        te0 = time.perf_counter()
+        radar_hits = extract_comment_radar([], fake_comments, max_items=6)
+        errata_radar_ms = (time.perf_counter() - te0) * 1000.0
+        if len(radar_hits) < 2:
+            raise RuntimeError(f"Expected >=2 errata radar hits, got {len(radar_hits)}")
+
         # 4. Measure peak Python heap memory separately via tracemalloc
         tracemalloc.start()
         await cli.extract_video("BV1Bench0001", cursor=0, max_chars=4500)
@@ -322,6 +346,8 @@ async def _bench_video_vault_and_wire() -> dict[str, Any]:
         "transcript_slice_ms": round(transcript_slice_ms, 2),
         "vault_index_ms": round(vault_index_ms, 2),
         "vault_search_ms": round(vault_search_ms, 2),
+        "vault_compare_ms": round(vault_compare_ms, 2),
+        "errata_radar_ms": round(errata_radar_ms, 2),
         "video_vault_peak_mb": round(peak_bytes / (1024 * 1024), 2),
         "wire_p0_bytes": wire_p0_bytes,
         "wire_p0_tokens": estimate_tokens(wire_p0),
@@ -507,6 +533,7 @@ def main() -> int:
     print(f"  Slide×Cue alignment  : {metrics['timeline_align_ms']} ms (budget <= {BUDGETS['timeline_align_ms']} ms)")
     print(f"  2000-cue query slice : {metrics['transcript_slice_ms']} ms (budget <= {BUDGETS['transcript_slice_ms']} ms)")
     print(f"  Vault FTS5 index     : {metrics['vault_index_ms']} ms | CJK+EN search: {metrics['vault_search_ms']} ms (budget <= {BUDGETS['vault_search_ms']} ms)")
+    print(f"  Vault cross-compare  : {metrics['vault_compare_ms']} ms (budget <= {BUDGETS['vault_compare_ms']} ms) | Errata radar: {metrics['errata_radar_ms']} ms")
     print(f"  12-frame slides grid : {metrics['slides_grid_ms']} ms -> {metrics['slides_dims']} ({metrics['slides_jpg_kb']} KB, aligned={metrics['slides_patch_aligned']})")
 
     if args.live:

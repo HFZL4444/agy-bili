@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agy-bili"
-version = "0.8.0"
+version = "0.9.0"
 description = "100% read-only, ultra-low-token Bilibili plugin & MCP server: slide/peak patch-aligned storyboards, local SQLite FTS5 knowledge vault, multi-part search, dynamic/Opus/space/bangumi reader, and Sidebar UI."
 readme = "README.md"
 license = "MIT"

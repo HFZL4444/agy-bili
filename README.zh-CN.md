@@ -35,6 +35,10 @@
   - 支持直接让 AI 搜 B 站视频（按综合/最新/播放量/收藏排序）并串联字幕与最新评论避坑。
   - 支持读取本人**最近观看历史（`history`）**（看完视频连链接都不用复制，直接说“总结我刚才看的视频”）、**稍后再看（`toview`）**、**收藏夹（`fav`）**与指定 **UP 主近期投稿（`user`）**。
   - CLI 支持 `agy-bili note <链接> -o note.md` 一键导出带 YAML 头信息、B 站官方 AI 摘要、章节导航、完整时间轴文稿与精选评论的 Obsidian / Notion 笔记。
+- **「第二大脑」跨视频对照、勘误避坑雷达2.0与只读动态/榜单流（`v0.9.0`）**：
+  - 零新增MCP工具直接扩展`bili_list`：`source="feed"`（已关注UP主最新视频动态流）、`source="popular"`（全站综合热门）与`source="rank"`（全站及知识/科技/游戏等分区榜），并零额外请求采集视频原生`tags`写入本地知识库。
+  - `vault.db`升级长句防零召回松弛BM25检索（严格AND→加权OR兜底）、可选本地语义向量RRF钩子，以及跨视频观点对照矩阵（`bili_list(source="vault", sort="compare", query=...)` / `agy-bili vault --compare`），自动按UP主与`?t=`时间戳聚合同主题视频片段。
+  - 评论区升级「勘误避坑雷达2.0」：自动提取`勘误纠错`、`失效避坑`、`课代表总结`与时间轴锚点，在`bili_comments`、侧边栏和Obsidian导出笔记中醒目呈现；侧边栏「知识库看板」支持按类型筛选并多选2~5条已读视频一键复制跨视频对比提问词。
 - **零门槛本地ASR闭环、听觉×视觉时间轴合流、多账号隔离与Doctor 2.0（`v0.8.0`）**：
   - 新增硬件自适应离线转写向导`agy-bili setup-asr`（纯标准库探测NVIDIA CUDA/Apple Silicon/CPU，主包零强制重依赖，兼容`faster-whisper`、`whisper.cpp`与OpenAI`whisper`），转写稿永久落盘`~/.agy-bili/asr_cache/`并自动接管后续`bili_extract`/搜索/笔记，实现“一次转写、终身免算力”毫秒直出。
   - `mode="slides"`与Obsidian图文笔记支持PPT翻页×口述原话时间轴精准合流；DASH音频默认`-c:a copy`零重编码直拷提速3–5倍，并新增32k 16kHz单声道`mode="podcast"`纯音频省流模式。

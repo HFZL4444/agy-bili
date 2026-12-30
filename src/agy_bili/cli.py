@@ -209,14 +209,14 @@ def search_cmd(
 
 @app.command("list")
 def list_cmd(
-    source: Annotated[str, typer.Argument(help="history, toview, fav, user, or vault (local FTS5 search).")] = "toview",
-    target: Annotated[str | None, typer.Option("--target", "-t", help="UP UID/URL (user) or folder media_id (fav).")] = None,
+    source: Annotated[str, typer.Argument(help="history, toview, fav, user, feed, popular, rank, or vault.")] = "toview",
+    target: Annotated[str | None, typer.Option("--target", "-t", help="UP UID/URL (user/feed), folder media_id (fav), or category/rid (rank).")] = None,
     query: Annotated[str | None, typer.Option("--query", "-q", help="Search query when source=vault.")] = None,
-    sort: Annotated[str, typer.Option("--sort", "-s", help="latest, views, or favorites (for user).")] = "latest",
+    sort: Annotated[str, typer.Option("--sort", "-s", help="latest/views/favorites (user), or compare/semantic (vault).")] = "latest",
     limit: Annotated[int, typer.Option("--limit", "-n", help="Max videos/results (1-30).")] = 15,
     page: Annotated[int, typer.Option("--page", "-p", help="Page number (1-based).")] = 1,
 ) -> None:
-    """List Watch History, Watch Later, Favorites, UP uploads, or search local FTS5 vault."""
+    """List Watch History, Watch Later, Favorites, Following Feed, Popular/Rank, UP uploads, or search/compare local FTS5 vault."""
     client = BiliClient()
     res = asyncio.run(
         client.list_videos(source=source, target=target, sort=sort, limit=limit, page=page, query=query)
@@ -228,10 +228,12 @@ def list_cmd(
 def vault_cmd(
     query: Annotated[str | None, typer.Argument(help="Search keyword across locally indexed videos/posts.")] = None,
     limit: Annotated[int, typer.Option("--limit", "-n", help="Max results (1-20).")] = 8,
+    compare: Annotated[bool, typer.Option("--compare", "-c", help="Group matching snippets across multiple videos/UPs for viewpoint comparison.")] = False,
+    semantic: Annotated[bool, typer.Option("--semantic", help="Blend optional local embeddings (fastembed/Ollama) via RRF if installed.")] = False,
     stats: Annotated[bool, typer.Option("--stats", help="Show local vault database stats.")] = False,
     clear: Annotated[bool, typer.Option("--clear", help="Delete all indexed records from vault.db.")] = False,
 ) -> None:
-    """Search, inspect, or clear the local SQLite FTS5 knowledge vault."""
+    """Search, compare across videos, inspect, or clear the local SQLite FTS5 knowledge vault."""
     client = BiliClient()
     if clear:
         typer.echo(json.dumps(client.vault.clear(), ensure_ascii=False, indent=2))
@@ -239,7 +241,25 @@ def vault_cmd(
     if stats and not query:
         typer.echo(json.dumps(client.vault.stats(), ensure_ascii=False, indent=2))
         return
-    typer.echo(json.dumps(client.vault.search(query, limit=limit), ensure_ascii=False, indent=2))
+    if compare:
+        if not query or not query.strip():
+            typer.secho("--compare requires a search query.", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=2)
+        typer.echo(
+            json.dumps(
+                client.vault.compare(query, limit=limit, semantic=semantic),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+    typer.echo(
+        json.dumps(
+            client.vault.search(query, limit=limit, semantic=semantic),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 @app.command("series")

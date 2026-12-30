@@ -245,7 +245,7 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
     <div class="brand">
       <span class="dot"></span>
       <span>AGY Bili</span>
-      <span class="ver mono" id="verTag">v0.8.0</span>
+      <span class="ver mono" id="verTag">v0.9.0</span>
     </div>
     <div class="header-right">
       <button class="help-btn" id="guideToggleBtn" onclick="toggleGuide()">? 指南</button>
@@ -300,19 +300,32 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
       <div class="card">
         <div class="subtabs">
           <button class="pill-btn active" data-src="history" onclick="loadFeed('history', this)">观看历史</button>
+          <button class="pill-btn" data-src="feed" onclick="loadFeed('feed', this)">关注动态</button>
           <button class="pill-btn" data-src="toview" onclick="loadFeed('toview', this)">稍后再看</button>
           <button class="pill-btn" data-src="fav" onclick="loadFeed('fav', this)">收藏夹</button>
+          <button class="pill-btn" data-src="popular" onclick="loadFeed('popular', this)">全站热门</button>
+          <button class="pill-btn" data-src="rank" onclick="loadFeed('rank', this, '知识')">知识榜</button>
           <button class="pill-btn" data-src="search" onclick="showSearchMode(this)">站内搜索</button>
-          <button class="pill-btn" data-src="vault" onclick="showVaultMode(this)">本地检索库</button>
+          <button class="pill-btn" data-src="vault" onclick="showVaultMode(this)">知识库看板</button>
         </div>
         <div class="row" id="searchRow" style="display:none;">
           <input class="input" id="searchInput" placeholder="输入关键词搜索B站视频..." onkeydown="if(event.key==='Enter')runSearch()">
           <button class="btn primary" onclick="runSearch()">搜索</button>
         </div>
-        <div class="row" id="vaultRow" style="display:none;">
-          <input class="input" id="vaultInput" placeholder="离线秒搜你看过的字幕、动态与收藏夹..." onkeydown="if(event.key==='Enter')runVaultSearch()">
-          <button class="btn cyan" onclick="runVaultSearch()">检索</button>
-          <button class="btn sm" onclick="clearVault()">清空</button>
+        <div id="vaultControls" style="display:none;">
+          <div class="row" id="vaultRow">
+            <input class="input" id="vaultInput" placeholder="长句离线秒搜你看过的字幕、动态与收藏夹..." onkeydown="if(event.key==='Enter')runVaultSearch(false)">
+            <button class="btn cyan" onclick="runVaultSearch(false)">检索</button>
+            <button class="btn green sm" title="按UP主与时间线聚合同一主题的多条视频对比观点" onclick="runVaultSearch(true)">跨视频对比</button>
+            <button class="btn sm" onclick="clearVault()">清空</button>
+          </div>
+          <div class="subtabs" id="vaultKindTabs" style="margin-top:8px;">
+            <button class="pill-btn active" data-kind="" onclick="setVaultKind('', this)">全部</button>
+            <button class="pill-btn" data-kind="video" onclick="setVaultKind('video', this)">视频</button>
+            <button class="pill-btn" data-kind="opus" onclick="setVaultKind('opus', this)">动态</button>
+            <button class="pill-btn" data-kind="fav" onclick="setVaultKind('fav', this)">收藏夹</button>
+            <button class="btn primary sm" id="vaultCompareBar" style="display:none;margin-left:auto;" onclick="copySelectedVaultPrompt()">复制跨视频对比提问 (0)</button>
+          </div>
         </div>
         <div class="subtabs" id="favFolders" style="display:none;"></div>
       </div>
@@ -656,7 +669,7 @@ async function loadFeed(source, btnEl, target = '') {
     btnEl.classList.add('active');
   }
   document.getElementById('searchRow').style.display = 'none';
-  document.getElementById('vaultRow').style.display = 'none';
+  document.getElementById('vaultControls').style.display = 'none';
   if (source !== 'fav') document.getElementById('favFolders').style.display = 'none';
   const box = document.getElementById('feedContainer');
   box.innerHTML = '<div class="muted" style="padding:16px;text-align:center;">正在加载...</div>';
@@ -686,9 +699,49 @@ function showSearchMode(btnEl) {
   document.querySelectorAll('#panel-feeds > .card > .subtabs .pill-btn').forEach((b) => b.classList.remove('active'));
   btnEl.classList.add('active');
   document.getElementById('favFolders').style.display = 'none';
-  document.getElementById('vaultRow').style.display = 'none';
+  document.getElementById('vaultControls').style.display = 'none';
   document.getElementById('searchRow').style.display = 'flex';
   document.getElementById('searchInput').focus();
+}
+
+let currentVaultKind = '';
+const selectedVaultDocs = new Map();
+
+function updateVaultCompareBar() {
+  const bar = document.getElementById('vaultCompareBar');
+  if (!bar) return;
+  const n = selectedVaultDocs.size;
+  bar.style.display = n >= 2 ? 'inline-flex' : 'none';
+  bar.textContent = `复制跨视频对比提问 (${n})`;
+}
+
+function toggleVaultPick(docId, title, url, author, checked) {
+  if (checked) {
+    if (selectedVaultDocs.size >= 5) {
+      toast('最多同时勾选5条内容进行跨视频对比');
+      return false;
+    }
+    selectedVaultDocs.set(docId, { title, url, author });
+  } else {
+    selectedVaultDocs.delete(docId);
+  }
+  updateVaultCompareBar();
+  return true;
+}
+
+function copySelectedVaultPrompt() {
+  const list = Array.from(selectedVaultDocs.values());
+  if (list.length < 2) return toast('请至少勾选2条本地记录');
+  const lines = list.map((it, i) => `${i + 1}. ${it.title}（UP:${it.author || '未知'}） ${it.url}`);
+  const prompt = `请先从本地知识库和字幕中读取以下${list.length}条B站内容，按核心观点、分歧点与演进脉络帮我做一份横向对比表格：\n${lines.join('\n')}`;
+  copyToClipboard(prompt, `已复制${list.length}条视频的跨视频对比提问词`);
+}
+
+function setVaultKind(kind, btnEl) {
+  currentVaultKind = kind;
+  document.querySelectorAll('#vaultKindTabs .pill-btn').forEach((b) => b.classList.remove('active'));
+  if (btnEl) btnEl.classList.add('active');
+  runVaultSearch(false);
 }
 
 function showVaultMode(btnEl) {
@@ -696,31 +749,73 @@ function showVaultMode(btnEl) {
   btnEl.classList.add('active');
   document.getElementById('favFolders').style.display = 'none';
   document.getElementById('searchRow').style.display = 'none';
-  document.getElementById('vaultRow').style.display = 'flex';
+  document.getElementById('vaultControls').style.display = 'block';
   document.getElementById('vaultInput').focus();
-  runVaultSearch();
+  runVaultSearch(false);
 }
 
-async function runVaultSearch() {
+async function runVaultSearch(compareMode = false) {
   const kw = (document.getElementById('vaultInput')?.value || '').trim();
   const box = document.getElementById('feedContainer');
-  box.innerHTML = '<div class="muted" style="padding:16px;text-align:center;">正在搜索你看过的本地记录...</div>';
+  if (compareMode && !kw) {
+    toast('跨视频对比请先输入主题关键词，或直接勾选下方多条记录');
+    return;
+  }
+  box.innerHTML = `<div class="muted" style="padding:16px;text-align:center;">${compareMode ? '正在聚合多条视频观点对照...' : '正在搜索本地第二大脑知识库...'}</div>`;
   try {
-    const res = await api('/api/vault?query=' + encodeURIComponent(kw) + '&limit=12');
-    const items = res.results || [];
-    if (!items.length) {
-      box.innerHTML = `<div class="card"><div class="muted">本地检索库共索引${res.total_indexed || 0}篇内容${kw ? '，未命中「' + esc(kw) + '」' : '（速览视频/动态/收藏夹后会自动入库）'}。</div></div>`;
+    const qs = new URLSearchParams({ limit: '16' });
+    if (kw) qs.set('query', kw);
+    if (currentVaultKind) qs.set('kind', currentVaultKind);
+    if (compareMode) qs.set('mode', 'compare');
+    const res = await api('/api/vault?' + qs.toString());
+
+    if (compareMode && Array.isArray(res.entries)) {
+      const entries = res.entries;
+      if (!entries.length) {
+        box.innerHTML = `<div class="card"><div class="muted">未在本地知识库找到关于「${esc(kw)}」的多视频对照记录。</div></div>`;
+        return;
+      }
+      const askAll = `请基于本地知识库对「${kw}」跨视频对比以下${entries.length}条内容（覆盖${res.distinct_authors || 0}位UP主），整理观点异同表与时间戳索引：\n` +
+        entries.map((e, i) => `${i + 1}. ${e.title}（${e.author}） ${e.url}`).join('\n');
+      box.innerHTML = `
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span class="muted">命中${entries.length}条视频（${res.distinct_authors || 0}位UP主）</span>
+          <button class="btn primary sm" onclick="copyToClipboard(${JSON.stringify(askAll).replace(/"/g, '&quot;')}, '已复制跨视频对比指令')">一键让AI做对照表</button>
+        </div>` + entries.map((e) => `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <strong style="font-size:12px;">${esc(e.title)}</strong>
+            <button class="btn cyan sm" onclick="document.getElementById('inspectInput').value='${esc(e.url)}'; switchTab('inspect'); runInspect();">速览</button>
+          </div>
+          <div class="muted">${esc(e.author || '')}${e.pubdate ? ' · ' + esc(e.pubdate) : ''}${e.duration ? ' · ' + esc(e.duration) : ''}</div>
+          ${(e.points || []).map((pt) => `<div class="peak-item"><span class="mono" style="color:var(--cyan);">${pt.time ? '[' + esc(pt.time) + '] ' : ''}</span>${esc(pt.snippet)}</div>`).join('')}
+        </div>`).join('');
       return;
     }
-    box.innerHTML = `<div class="muted">本地检索库共${res.total_indexed || 0}篇索引，命中${items.length}条：</div>` + items.map((r) => `
+
+    const items = res.results || [];
+    if (!items.length) {
+      box.innerHTML = `<div class="card"><div class="muted">本地知识库共索引${res.total_indexed || 0}篇内容${kw ? '，未命中「' + esc(kw) + '」' : '（速览视频/动态/收藏夹后会自动入库）'}。</div></div>`;
+      return;
+    }
+    const modeTag = res.match_mode === 'fts5_relaxed_or' ? ' · 已启用长句松弛召回' : '';
+    box.innerHTML = `<div class="muted">本地知识库共${res.total_indexed || 0}篇索引，当前展示${items.length}条${modeTag}（勾选2~5条可一键跨视频对比）：</div>` + items.map((r) => {
+      const checked = selectedVaultDocs.has(r.doc_id) ? 'checked' : '';
+      const tagsLine = (r.tags && r.tags.length) ? ' · #' + r.tags.slice(0, 3).join(' #') : '';
+      return `
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-          <strong style="font-size:12px;">[${esc(r.kind)}] ${esc(r.title)}</strong>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;flex:1;min-width:0;">
+            <input type="checkbox" ${checked} onchange="if(!toggleVaultPick(${JSON.stringify(r.doc_id).replace(/"/g, '&quot;')}, ${JSON.stringify(r.title).replace(/"/g, '&quot;')}, ${JSON.stringify(r.url).replace(/"/g, '&quot;')}, ${JSON.stringify(r.author || '').replace(/"/g, '&quot;')}, this.checked)) this.checked=false;">
+            <strong style="font-size:12px;">[${esc(r.kind)}] ${esc(r.title)}</strong>
+          </label>
           <button class="btn cyan sm" onclick="document.getElementById('inspectInput').value='${esc(r.url)}'; switchTab('inspect'); runInspect();">速览</button>
         </div>
-        <div class="muted">${esc(r.author || '')}${r.duration ? ' · ' + esc(r.duration) : ''}</div>
+        <div class="muted">${esc(r.author || '')}${r.duration ? ' · ' + esc(r.duration) : ''}${esc(tagsLine)}</div>
         ${(r.hits || []).map((h) => `<div class="peak-item"><span class="mono" style="color:var(--cyan);">${h.time ? '[' + esc(h.time) + '] ' : ''}</span>${esc(h.snippet)}</div>`).join('')}
-      </div>`).join('');
+      </div>`;
+    }).join('');
+    updateVaultCompareBar();
   } catch (err) {
     box.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
   }
@@ -981,7 +1076,16 @@ function renderComments() {
     area.innerHTML = '<div class="muted">暂无评论数据（未登录时B站会隐藏部分最新评论）。</div>';
     return;
   }
-  area.innerHTML = `<div class="peak-list">${list.map((c) => `
+  const radar = Array.isArray(pack.radar) ? pack.radar : [];
+  const radarHtml = radar.length
+    ? `<div class="summary-box" style="margin-bottom:8px;"><strong>⚠️ 勘误与课代表避坑雷达（${radar.length}条高信噪比信号）</strong>${radar.map((r) => `
+      <div style="margin-top:6px;">
+        <span class="ver" style="color:${r.kind === 'errata' ? 'var(--danger)' : (r.kind === 'pitfall' ? 'var(--amber)' : 'var(--cyan)')};">${esc(r.label || r.kind)}</span>
+        <strong>${esc(r.author || '用户')}</strong> <span class="muted">赞${r.likes || 0}${r.timestamps && r.timestamps.length ? ' · ' + esc(r.timestamps.join('/')) : ''}</span>
+        <div>${esc(r.excerpt || '')}</div>
+      </div>`).join('')}</div>`
+    : '';
+  area.innerHTML = radarHtml + `<div class="peak-list">${list.map((c) => `
     <div class="comment-item">
       <div class="comment-head"><span>${esc(c.author || '用户')}</span><span>赞 ${c.likes || 0} · ${esc(c.time || '')}</span></div>
       <div>${esc(c.content || '')}</div>

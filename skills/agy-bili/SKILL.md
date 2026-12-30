@@ -28,8 +28,8 @@ Follow this layered workflow to maximize accuracy while minimizing multimodal & 
 ## 2. Check Login State Only If Restricted
 - If subtitles or recent comments require login: call `bili_login(action="start")`, let the user scan `qr_image_path` (or run `agy-bili login`), then call `bili_login(action="poll")`. Credentials stay local in `~/.agy-bili/login-state.json` with silent RSA-OAEP auto-refresh. Never expose credentials.
 
-## 3. Comments Radar (`bili_comments`)
-- For tutorials/reviews/guides, call `bili_comments(url=..., sort="latest", limit=15)` to catch real-world gotchas and outdated steps.
+## 3. Comments & Errata Radar (`bili_comments`)
+- For tutorials/reviews/guides, call `bili_comments(url=..., sort="latest", limit=15)` — automatically surfaces high-signal `radar` cards (`errata`, `pitfall`, `summary`, `timestamp`) alongside raw comments so outdated steps and factual corrections stand out immediately.
 
 ## 4. On-Demand Visuals & No-Subtitle Audio (`bili_media` + Native `read_file`)
 - **PPT / slide / code / game-build visual scan (`mode="slides"`)**: Oversamples via HTTP Range-Seek, filters dark/blank transitions and near-duplicate frames via perceptual dHash, stitches distinct slides into ONE 32px patch-aligned contact sheet, and attaches compact `slide_anchors` aligned to subtitles/ASR.
@@ -37,9 +37,9 @@ Follow this layered workflow to maximize accuracy while minimizing multimodal & 
 - **Uniform scan (`mode="storyboard"`)** / **Exact zoom (`mode="frames", timestamps=[...]`)** / **Motion clip (`mode="clip"`)**: Inspect returned image/video path with `read_file`.
 - **No subtitles & podcasts (`mode="audio"` / `mode="podcast"`)**: Fast stream-copy `.m4a` (or 32k 16kHz mono `podcast` mode) to listen via `read_file(..., AudioOptions=...)`, or pass `transcribe="local"` (`agy-bili setup-asr`) which permanently caches transcripts in `~/.agy-bili/asr_cache/` and auto-hydrates future `bili_extract` calls.
 
-## 5. Discovery, Feeds, Profiles & Offline Vault (`bili_search`, `bili_list`)
-- `bili_list(source="vault", query="...")` searches your local SQLite FTS5 vault (`~/.agy-bili/vault.db`) in milliseconds across all previously read videos, subtitles, dynamics, and indexed favorites—returning compact Top-K snippets with zero network calls.
-- Also supports `history`, `toview`, `fav`, and `user`. Isolate read-only accounts via `--profile <name>` or `AGY_BILI_PROFILE=<name>`.
+## 5. Discovery, Feeds, Second Brain Vault & Profiles (`bili_search`, `bili_list`)
+- `bili_list(source="vault", query="...")` searches `~/.agy-bili/vault.db` in milliseconds with anti-zero-recall FTS5 BM25 (strict AND -> relaxed OR) and optional local vector RRF (`sort="semantic"`). Pass `sort="compare"` to group snippets across multiple watched videos/UPs for cross-video viewpoint comparison.
+- Read-only feeds: `history`, `toview`, `fav`, `user`, `feed` (followed UPs' latest video dynamics), `popular` (site-wide hot), and `rank` (all or category like `知识`/`科技`). Isolate accounts via `--profile <name>` or `AGY_BILI_PROFILE=<name>`.
 
 ## 6. Diagnostics
 - Run `bili_doctor()` for login, WBI+Passport dual egress & Clash TUN/proxy hints, FFmpeg, local FTS5 vault, hardware-aware offline ASR (`agy-bili setup-asr`), and OS-specific repair commands.

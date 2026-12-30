@@ -311,8 +311,16 @@ class SidecarApp:
 
                     if path == "/api/vault":
                         q_text = (query.get("query", [""])[0] or "").strip() or None
-                        limit = max(1, min(int(query.get("limit", ["12"])[0] or "12"), 20))
-                        res = app.client.vault.search(q_text, limit=limit)
+                        kind_f = (query.get("kind", [""])[0] or "").strip() or None
+                        author_f = (query.get("author", [""])[0] or "").strip() or None
+                        v_mode = (query.get("mode", ["search"])[0] or "search").strip().lower()
+                        limit = max(1, min(int(query.get("limit", ["16"])[0] or "16"), 20))
+                        if v_mode == "compare" and q_text:
+                            res = app.client.vault.compare(q_text, limit=limit)
+                        elif not q_text:
+                            res = app.client.vault.browse(kind=kind_f, author=author_f, limit=limit)
+                        else:
+                            res = app.client.vault.search(q_text, limit=limit, kind=kind_f, author=author_f)
                         res["stats"] = app.client.vault.stats()
                         self._send_json(HTTPStatus.OK, {"ok": True, **res})
                         return
