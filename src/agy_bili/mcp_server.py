@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 try:
     from mcp.server.mcpserver import MCPServer
 except ModuleNotFoundError:  # pragma: no cover - compatibility with mcp 1.x
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
 
-from agy_bili.client import BiliClient
 from agy_bili.errors import classify_error
+
+if TYPE_CHECKING:
+    from agy_bili.client import BiliClient
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
@@ -26,6 +28,8 @@ _KEEP_EMPTY_KEYS = frozenset({"items", "comments", "results", "text", "error"})
 def _get_client() -> BiliClient:
     global _client
     if _client is None:
+        from agy_bili.client import BiliClient
+
         _client = BiliClient()
     return _client
 
@@ -197,7 +201,7 @@ async def bili_media(
     page: int | None = None,
     transcribe: str | None = None,
 ) -> str:
-    """Extract patch-aligned visual grids (peaks/slides/storyboard), keyframes (frames), audio (.m4a; optional transcribe='local'), or clips (.mp4)."""
+    """Extract patch-aligned grids (peaks/slides/storyboard), frames, audio/podcast (.m4a; transcribe='local'), or clips (.mp4)."""
     try:
         res = await _get_client().extract_media(
             url,
@@ -253,11 +257,40 @@ async def bili_list(
         return _to_json(classify_error(exc))
 
 
+def _slim_doctor_for_mcp(doc: dict[str, Any]) -> dict[str, Any]:
+    """Trim low-signal diagnostic metadata on MCP wire while keeping CLI/Sidecar full output intact."""
+    out = dict(doc)
+    if out.get("available_profiles") == ["default"]:
+        out.pop("available_profiles", None)
+    auth = out.get("auth")
+    if isinstance(auth, dict):
+        out["auth"] = {
+            k: v
+            for k, v in auth.items()
+            if k not in ("saved_at", "last_refreshed_at", "state_path")
+        }
+    asr = out.get("local_asr")
+    if isinstance(asr, dict):
+        slim_asr: dict[str, Any] = {
+            "available": asr.get("available", False),
+            "backend": asr.get("backend", "none"),
+        }
+        rec = asr.get("recommended")
+        if not slim_asr["available"] and isinstance(rec, dict):
+            slim_asr["recommended"] = (
+                f"{rec.get('backend', 'faster-whisper')} ({rec.get('model_size', 'base')}, "
+                f"{rec.get('device', 'cpu')}/{rec.get('compute_type', 'int8')})"
+            )
+            slim_asr["setup_cmd"] = rec.get("setup_cmd", "agy-bili setup-asr --install")
+        out["local_asr"] = slim_asr
+    return out
+
+
 @mcp.tool()
 async def bili_doctor() -> str:
     """Check login, WBI, FFmpeg, cache, local FTS5 vault, offline ASR, and OS-specific repair hints."""
     try:
-        return _to_json(await _get_client().doctor())
+        return _to_json(_slim_doctor_for_mcp(await _get_client().doctor()))
     except Exception as exc:
         return _to_json(classify_error(exc))
 

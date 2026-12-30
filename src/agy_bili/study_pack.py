@@ -28,6 +28,71 @@ def _jump_url(base_url: str, seconds: float) -> str:
     return f"{base_url}{sep}t={sec}"
 
 
+def align_slides_with_transcript(
+    slide_timestamps: list[float | str],
+    cues: list[dict[str, Any]],
+    *,
+    max_excerpt_chars: int = 90,
+) -> list[dict[str, Any]]:
+    """Pair each deduplicated PPT slide timestamp with the spoken cues in `[t_i, t_{i+1})`."""
+    if not slide_timestamps or not cues:
+        return []
+
+    secs: list[float] = []
+    for item in slide_timestamps:
+        try:
+            secs.append(float(item) if isinstance(item, (int, float)) else parse_timestamp(str(item)))
+        except Exception:
+            continue
+    if not secs:
+        return []
+    secs.sort()
+
+    # Single-pass O(N + K) bucketing assuming cues are roughly chronological
+    sorted_cues = sorted(cues, key=lambda c: float(c.get("start") or 0.0))
+    aligned: list[dict[str, Any]] = []
+    cue_idx = 0
+    total_cues = len(sorted_cues)
+
+    for idx, t_start in enumerate(secs):
+        win_end = secs[idx + 1] if idx + 1 < len(secs) else float("inf")
+
+        # Skip cues that already finished before this slide appeared (keep cues still being spoken at t_start)
+        while cue_idx < total_cues:
+            c_start_cur = float(sorted_cues[cue_idx].get("start") or 0.0)
+            c_end_cur = float(sorted_cues[cue_idx].get("end") or c_start_cur)
+            if c_end_cur > t_start or c_start_cur >= max(0.0, t_start - 1.0):
+                break
+            cue_idx += 1
+
+        scan = cue_idx
+        matched_texts: list[str] = []
+        while scan < total_cues:
+            c_start = float(sorted_cues[scan].get("start") or 0.0)
+            if c_start >= win_end:
+                break
+            txt = str(sorted_cues[scan].get("text") or "").strip()
+            if txt:
+                matched_texts.append(txt)
+            scan += 1
+        cue_idx = scan
+
+        joined = " ".join(matched_texts).strip()
+        if max_excerpt_chars > 0 and len(joined) > max_excerpt_chars:
+            joined = joined[: max_excerpt_chars - 1].rstrip() + "…"
+
+        aligned.append(
+            {
+                "slide": idx + 1,
+                "time": format_timestamp(t_start),
+                "seconds": round(t_start, 1),
+                "cue_count": len(matched_texts),
+                "excerpt": joined,
+            }
+        )
+    return aligned
+
+
 def render_study_markdown_sections(
     *,
     bundle: dict[str, Any],
@@ -35,7 +100,7 @@ def render_study_markdown_sections(
     slides_meta: dict[str, Any] | None = None,
     peaks: list[dict[str, Any]] | None = None,
 ) -> list[str]:
-    """Build illustrated Markdown blocks for embedded PPT slides and danmaku highlight peaks."""
+    """Build illustrated Markdown blocks for embedded PPT slides, audio-visual timeline, and danmaku peaks."""
     lines: list[str] = []
     base_url = str(bundle.get("url") or f"https://www.bilibili.com/video/{bundle.get('bvid', '')}/")
 
@@ -49,6 +114,16 @@ def render_study_markdown_sections(
             if (slides_meta or {}).get("width") and (slides_meta or {}).get("height"):
                 dims = f"（{slides_meta['width']}x{slides_meta['height']}，去重保留{len(ts_list)}帧）"
             lines += ["", f"- **拼图时间点**{dims}：{chips}"]
+
+        cues = bundle.get("cues") or []
+        aligned = align_slides_with_transcript(ts_list, cues, max_excerpt_chars=180)
+        populated = [item for item in aligned if item.get("excerpt")]
+        if populated:
+            lines += ["", "### 听觉×视觉时间轴对照（PPT翻页 × 讲解原话）", ""]
+            for item in populated:
+                lines.append(
+                    f"- **[Slide #{item['slide']} · `{item['time']}`]({_jump_url(base_url, item['seconds'])})**：{item['excerpt']}"
+                )
         lines.append("")
 
     if peaks:

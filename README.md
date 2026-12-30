@@ -35,6 +35,10 @@ Sending a `b23.tv` or `bilibili.com` link to an AI coding agent normally hits th
   - Search Bilibili videos by keyword (`relevance` / `latest` / `views` / `favorites`).
   - Pull your **Watch History (`history`)** ("summarize the video I just watched on Bilibili!"), **Watch Later (`toview`)**, **Favorites (`fav`)**, or any **UP uploader's (`user`)** recent uploads.
   - Export Obsidian/Notion-ready Markdown notes (`agy-bili note <url> -o note.md`) with YAML frontmatter, official AI summary, chapters, timestamped subtitles, and comments.
+- **Zero-Friction Local ASR Closed Loop, Hear×See Timeline, Multi-Profile Isolation & Doctor 2.0 (`v0.8.0`)**:
+  - Hardware-aware local ASR advisor (`agy-bili setup-asr`) probes NVIDIA CUDA / Apple Silicon / CPU with zero forced dependencies, supports `faster-whisper`, `whisper.cpp`, and OpenAI `whisper` CLI, and permanently caches transcripts in `~/.agy-bili/asr_cache/` so repeated `bili_extract` / `bili_media` calls return in <2ms with zero re-transcription.
+  - Audio×Visual timeline alignment pairs deduplicated PPT `slides` with exact spoken excerpts in both `bili_media(mode="slides")` (`slide_anchors`) and illustrated Obsidian notes; fast DASH stream-copy audio (`-c:a copy`) + low-bitrate `mode="podcast"` (32k 16kHz mono) slash audio extraction time and bandwidth.
+  - Multi-account read-only profile isolation (`--profile <name>` / `AGY_BILI_PROFILE`) keeps study and personal accounts cleanly separated under `~/.agy-bili/profiles/<name>/`; `bili_doctor()` 2.0 probes both WBI and Passport egress with actionable Clash TUN / overseas proxy hints; human-uploaded `"zh"` subtitles strictly outrank `"ai-zh"`.
 - **Illustrated Study Pack, Incremental Sync, Anki Flashcards & Read-Only Favorites Export (`v0.7.0`)**:
   - Export single videos or full multi-P/collection folders with embedded deduplicated PPT slides (`--with-slides`), danmaku highlight timestamps (`--with-peaks`), and UTF-8-SIG Anki flashcards (`--anki-csv`).
   - Incremental `manifest.json` tracking skips previously exported parts when an ongoing course adds new episodes and regenerates `00_课程总目录.md` automatically.

@@ -245,7 +245,7 @@ code, pre, .mono { font-family: 'Cascadia Code', 'Consolas', ui-monospace, monos
     <div class="brand">
       <span class="dot"></span>
       <span>AGY Bili</span>
-      <span class="ver mono" id="verTag">v0.7.0</span>
+      <span class="ver mono" id="verTag">v0.8.0</span>
     </div>
     <div class="header-right">
       <button class="help-btn" id="guideToggleBtn" onclick="toggleGuide()">? 指南</button>
@@ -576,25 +576,41 @@ async function refreshStatus() {
     const proxyMode = d.proxy_mode || (d.proxy && d.proxy.mode) || 'direct';
     const ffmpegOk = Boolean(d.ffmpeg_ok ?? d.ffmpeg_available);
     const wbiOk = Boolean(d.wbi_keys_ok ?? d.wbi_reachable);
+    const passportOk = d.passport_ok !== undefined ? Boolean(d.passport_ok) : wbiOk;
+    const wbiMs = d.wbi_ms != null ? (' · ' + d.wbi_ms + 'ms') : '';
+    const profileName = d.profile || 'default';
     const cachedCount = Number(d.cached_videos ?? d.cache_files ?? 0);
+    const asrCachedCount = Number(d.asr_cached_videos ?? 0);
     const mediaCount = Number(d.media_files ?? 0);
     const mediaMb = d.media_mb != null ? (' · ' + d.media_mb + ' MB') : '';
     const vaultDocs = Number((d.vault && d.vault.documents) ?? 0);
     const vaultKb = (d.vault && d.vault.size_kb != null) ? (' · ' + d.vault.size_kb + ' KB') : '';
-    const asrBackend = (d.local_asr && d.local_asr.available) ? d.local_asr.backend : '未安装（可选）';
+    const asrObj = d.local_asr || {};
+    const asrRec = asrObj.recommended || {};
+    const asrBackend = asrObj.available
+      ? (asrObj.backend + (asrCachedCount ? (' · ' + asrCachedCount + ' 条已缓存') : ''))
+      : ('未安装（推荐 ' + (asrRec.model_size || 'base') + '）');
+    const netOk = wbiOk && passportOk;
+    const netDiag = d.network_diagnosis || (netOk ? 'ok' : 'degraded');
+    const netLabel = netOk
+      ? ('WBI+扫码正常' + wbiMs + (netDiag === 'ok_bypassed_system_proxy' ? ' · 已绕过代理' : ''))
+      : (netDiag === 'overseas_or_tun_blocked' ? '疑似代理/TUN拦截' : '接口异常');
+    const asrBtn = !asrObj.available
+      ? `<button class="btn sm" style="margin-top:6px;" onclick="copyToClipboard('agy-bili setup-asr --install', '已复制一键安装本地ASR命令')">复制 agy-bili setup-asr --install</button>`
+      : '';
     const hintsHtml = Array.isArray(d.repair_hints) && d.repair_hints.length
       ? `<div class="summary-box" style="grid-column:1/-1;"><strong>快捷修复指引</strong>\n${d.repair_hints.map(esc).join('\n')}</div>`
       : '';
     const proxyLabel = formatProxyLabel(proxyMode);
     grid.innerHTML = `
-      <div class="kv"><div class="kv-k">登录状态</div><div class="kv-v" style="color:${auth.logged_in ? 'var(--green)' : 'var(--amber)'};">${auth.logged_in ? '有效 (' + esc(auth.uname || auth.mid) + ')' : '匿名模式'}</div></div>
+      <div class="kv"><div class="kv-k">登录状态 · 档案(${esc(profileName)})</div><div class="kv-v" style="color:${auth.logged_in ? 'var(--green)' : 'var(--amber)'};">${auth.logged_in ? '有效 (' + esc(auth.uname || auth.mid) + ')' : '匿名模式'}</div></div>
       <div class="kv" title="基于B站官方RSA-OAEP机制自动续期"><div class="kv-k">登录自动续期</div><div class="kv-v" style="color:${auth.has_refresh_token ? 'var(--green)' : 'var(--muted)'};">${auth.has_refresh_token ? '已开启' : '未获取'}</div></div>
       <div class="kv"><div class="kv-k">代理策略</div><div class="kv-v" style="color:var(--cyan);">${esc(proxyLabel)}${d.proxy_url ? ' · ' + esc(d.proxy_url) : ''}</div></div>
       <div class="kv"><div class="kv-k">FFmpeg</div><div class="kv-v" style="color:${ffmpegOk ? 'var(--green)' : 'var(--amber)'};" title="${esc(d.ffmpeg_path || '')}">${ffmpegOk ? '已就绪' : '未安装（仅影响抽帧/音频）'}</div></div>
-      <div class="kv"><div class="kv-k">B站接口 (WBI)</div><div class="kv-v" style="color:${wbiOk ? 'var(--green)' : 'var(--danger)'};" title="${esc(d.wbi_error || '')}">${wbiOk ? '连通正常' : ('异常' + (d.wbi_error ? ' · ' + esc(d.wbi_error) : ''))}</div></div>
-      <div class="kv"><div class="kv-k">本地缓存</div><div class="kv-v">${cachedCount} 条视频 / ${mediaCount} 媒体${esc(mediaMb)}</div></div>
+      <div class="kv"><div class="kv-k">B站双通道体检</div><div class="kv-v" style="color:${netOk ? 'var(--green)' : 'var(--danger)'};" title="${esc((d.wbi_error || '') + ' ' + (d.passport_error || ''))}">${esc(netLabel)}</div></div>
+      <div class="kv"><div class="kv-k">本地缓存</div><div class="kv-v">${cachedCount} 视频 / ${asrCachedCount} ASR / ${mediaCount} 媒体${esc(mediaMb)}</div></div>
       <div class="kv" title="SQLite FTS5离线全文检索库"><div class="kv-k">本地检索库</div><div class="kv-v" style="color:var(--cyan);">${vaultDocs} 篇索引${esc(vaultKb)}</div></div>
-      <div class="kv"><div class="kv-k">离线语音转写</div><div class="kv-v" style="color:${(d.local_asr && d.local_asr.available) ? 'var(--green)' : 'var(--muted)'};">${esc(asrBackend)}</div></div>
+      <div class="kv"><div class="kv-k">离线语音转写 (ASR)</div><div class="kv-v" style="color:${asrObj.available ? 'var(--green)' : 'var(--muted)'};">${esc(asrBackend)}</div>${asrBtn}</div>
       ${hintsHtml}
     `;
   } catch (err) {
@@ -990,10 +1006,24 @@ async function runStoryboard(mode) {
           ${(p.sample_danmaku && p.sample_danmaku.length) ? `<div class="muted" style="margin-top:2px;">「${p.sample_danmaku.map(esc).join('」 「')}」</div>` : ''}
         </div>`).join('')}</div>`;
     }
+    let anchorsHtml = '';
+    if (Array.isArray(res.slide_anchors) && res.slide_anchors.length) {
+      anchorsHtml = `<div class="peak-list" style="margin-top:8px;">
+        <div class="muted" style="margin-bottom:4px;">听觉×视觉时间轴对照（点击可复制针对该页PPT的提问词）</div>
+        ${res.slide_anchors.map((a) => {
+          const ask = `请结合 ${bvid} 第${a.slide}页PPT（${a.time}）画面与这段讲解帮我深入拆解：${a.excerpt}`;
+          return `<div class="peak-item" style="cursor:pointer;" onclick="copyToClipboard(${JSON.stringify(ask).replace(/"/g, '&quot;')}, '已复制第${a.slide}页PPT提问词')">
+            <strong class="mono">Slide #${a.slide} · ${esc(a.time)}</strong>
+            <div class="muted" style="margin-top:2px;">${esc(a.excerpt)}</div>
+          </div>`;
+        }).join('')}
+      </div>`;
+    }
     area.innerHTML = `
       <img class="storyboard-img" src="${mediaUrl(res.image_url)}" alt="storyboard">
       <div class="muted">规格 ${esc(res.grid)} · ${kb} KB · 时间点 ${esc((res.timestamps || []).join(', '))}</div>
       ${peaksHtml}
+      ${anchorsHtml}
     `;
   } catch (err) {
     area.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;

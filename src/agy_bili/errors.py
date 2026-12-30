@@ -70,6 +70,10 @@ def classify_error(exc: BaseException | str) -> dict[str, Any]:
         code = "NOT_FOUND"
         retryable = False
         hint = "Verify the Bilibili URL/BV/ID is public and still exists."
+    elif isinstance(exc, ValueError) and "profile" in low:
+        code = "INVALID_PROFILE"
+        retryable = False
+        hint = "Use 1-32 alphanumeric characters, '.', '_', or '-' for --profile / AGY_BILI_PROFILE."
     elif (
         isinstance(exc, ValueError)
         or "unsupported" in low

@@ -14,6 +14,8 @@ from typing import Annotated
 import typer
 
 from agy_bili import __version__
+from agy_bili.asr_fallback import run_asr_setup
+from agy_bili.auth import normalize_profile_name
 from agy_bili.client import BiliClient
 from agy_bili.mcp_server import run as run_mcp
 
@@ -40,8 +42,26 @@ def main(
         bool | None,
         typer.Option("--version", "-V", callback=_version_callback, is_eager=True, help="Show version."),
     ] = None,
+    profile: Annotated[
+        str | None,
+        typer.Option(
+            "--profile",
+            "-P",
+            help="Isolated read-only profile name (e.g. 'study'; also via AGY_BILI_PROFILE).",
+        ),
+    ] = None,
 ) -> None:
     """agy-bili CLI entrypoint."""
+    if profile is not None:
+        try:
+            norm = normalize_profile_name(profile)
+        except ValueError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=2) from exc
+        if norm:
+            os.environ["AGY_BILI_PROFILE"] = norm
+        else:
+            os.environ.pop("AGY_BILI_PROFILE", None)
 
 
 @app.command("login")
@@ -149,7 +169,7 @@ def comments_cmd(
 @app.command("media")
 def media_cmd(
     url: Annotated[str, typer.Argument(help="Bilibili video URL, b23.tv link, or BV ID.")],
-    mode: Annotated[str, typer.Option("--mode", "-m", help="frames, storyboard, peaks, slides, audio, or clip.")] = "frames",
+    mode: Annotated[str, typer.Option("--mode", "-m", help="frames, storyboard, peaks, slides, audio, podcast, or clip.")] = "frames",
     at: Annotated[list[str] | None, typer.Option("--at", help="Timestamp(s) for frames or start time.")] = None,
     duration: Annotated[float, typer.Option("--duration", "-d", help="Segment length in seconds.")] = 30.0,
     count: Annotated[int, typer.Option("--count", "-c", help="Frame count for storyboard/peaks/slides grid (2-9).")] = 6,
@@ -329,10 +349,51 @@ def export_fav_cmd(
 
 @app.command("doctor")
 def doctor_cmd() -> None:
-    """Run health checks on login state, WBI keys, FFmpeg, and cache."""
+    """Run health checks on login state, WBI/Passport egress, proxy/TUN, FFmpeg, ASR, and cache."""
     client = BiliClient()
     res = asyncio.run(client.doctor())
     typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("setup-asr")
+def setup_asr_cmd(
+    install: Annotated[
+        bool,
+        typer.Option("--install", help="Install optional local `faster-whisper` into the current Python environment."),
+    ] = False,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", "-m", help="Optional preferred Whisper model size (tiny, base, small, medium)."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Print machine-readable JSON only."),
+    ] = False,
+) -> None:
+    """Detect local hardware (CUDA/Apple Silicon/CPU) and optionally set up zero-cloud offline ASR."""
+    res = run_asr_setup(install=install, model_size=model)
+    if as_json:
+        typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        hw = res.get("hardware") or {}
+        rec = res.get("recommended") or {}
+        typer.secho(
+            f"Hardware: {hw.get('platform')} / {hw.get('machine')} · "
+            f"{hw.get('cpu_count')} CPU · {hw.get('ram_gb') or '?'}GB RAM · "
+            f"accel={hw.get('accelerator')}"
+            + (f" ({hw.get('gpu_name')})" if hw.get("gpu_name") else ""),
+            fg=typer.colors.CYAN,
+        )
+        typer.echo(f"ASR Ready: {res.get('ready')} (backend={res.get('backend')})")
+        typer.echo(
+            f"Recommended: {rec.get('backend')} model={rec.get('model_size')} "
+            f"({rec.get('device')}/{rec.get('compute_type')}) — {rec.get('reason')}"
+        )
+        for step in res.get("next_steps") or []:
+            typer.echo(f"  - {step}")
+        if not res.get("ok", True):
+            typer.secho(str(res.get("error") or "ASR setup failed."), fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
 
 
 @app.command("clean")

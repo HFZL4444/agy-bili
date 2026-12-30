@@ -15,12 +15,14 @@ from typing import Any
 
 import httpx
 
-from agy_bili.asr_fallback import detect_local_asr, transcribe_audio_local
 from agy_bili.auth import (
     DEFAULT_USER_AGENT,
     AuthManager,
+    detect_system_proxy_env,
+    get_active_profile,
     get_data_dir,
     get_proxy_settings,
+    list_profiles,
 )
 from agy_bili.media_grid import (
     FFMPEG_PROTOCOL_WHITELIST,
@@ -116,19 +118,25 @@ def _select_best_subtitle(
     def _priority(item: dict[str, Any]) -> tuple[int, str]:
         lan = str(item.get("lan") or "").lower()
         if pref:
-            if lan == pref or lan == f"ai-{pref}":
+            if lan == pref:
+                return (-4, lan)
+            if lan == f"ai-{pref}":
+                return (-3, lan)
+            if pref in lan and not lan.startswith("ai-"):
                 return (-2, lan)
             if pref in lan:
                 return (-1, lan)
-        if lan in ("zh-cn", "zh-hans", "zh-hk", "zh-tw"):
+        if lan in ("zh", "zh-cn", "zh-hans", "zh-hk", "zh-tw"):
             return (0, lan)
         if lan == "ai-zh":
             return (1, lan)
         if lan.startswith("zh"):
             return (2, lan)
-        if lan.startswith("en") or lan == "ai-en":
+        if lan in ("en", "en-us", "en-gb") or (lan.startswith("en") and not lan.startswith("ai-")):
             return (3, lan)
-        return (4, lan)
+        if lan == "ai-en":
+            return (4, lan)
+        return (5, lan)
 
     ordered = sorted(subtitles, key=_priority)
     return ordered[0]
@@ -137,17 +145,101 @@ def _select_best_subtitle(
 class BiliClient:
     """Async Bilibili API client with WBI signing, cookie auto-refresh, and disk cache."""
 
-    def __init__(self, data_dir: Path | None = None) -> None:
-        self.data_dir = data_dir if data_dir is not None else get_data_dir()
+    def __init__(self, data_dir: Path | None = None, *, profile: str | None = None) -> None:
+        self.profile = get_active_profile(profile)
+        self.data_dir = data_dir if data_dir is not None else get_data_dir(profile=self.profile or None)
         self.auth = AuthManager(self.data_dir)
         self.wbi = WbiKeyStore(self.data_dir / "wbi-cache.json")
         self.vault = KnowledgeVault(self.data_dir)
         self.cache_dir = self.data_dir / "cache"
         self.media_dir = self.data_dir / "media"
+        self.asr_cache_dir = self.data_dir / "asr_cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.media_dir.mkdir(parents=True, exist_ok=True)
+        self.asr_cache_dir.mkdir(parents=True, exist_ok=True)
         self._last_cleanup_ts: float = 0.0
         self._mem_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._asr_mem_cache: dict[tuple[str, int], dict[str, Any]] = {}
+
+    def _asr_cache_path(self, bvid: str, page: int) -> Path:
+        return self.asr_cache_dir / f"{bvid}_p{page}.json"
+
+    def _put_asr_mem_cache(self, bvid: str, page: int, payload: dict[str, Any]) -> None:
+        key = (bvid, page)
+        if key in self._asr_mem_cache:
+            self._asr_mem_cache.pop(key, None)
+        elif len(self._asr_mem_cache) >= _MEM_CACHE_MAX_ITEMS:
+            self._asr_mem_cache.pop(next(iter(self._asr_mem_cache)), None)
+        self._asr_mem_cache[key] = payload
+
+    def _read_asr_cache(self, bvid: str, page: int) -> dict[str, Any] | None:
+        if not bvid:
+            return None
+        p = self._asr_cache_path(bvid, page)
+        mem = self._asr_mem_cache.get((bvid, page))
+        if mem is not None and p.is_file():
+            return mem
+        if not p.is_file():
+            self._asr_mem_cache.pop((bvid, page), None)
+            return None
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("cues"), list) and data["cues"]:
+                self._put_asr_mem_cache(bvid, page, data)
+                return data
+        except Exception:
+            return None
+        return None
+
+    def _write_asr_cache(
+        self,
+        bvid: str,
+        page: int,
+        *,
+        backend: str,
+        language: str,
+        cues: list[dict[str, Any]],
+        partial: bool = False,
+    ) -> Path:
+        p = self._asr_cache_path(bvid, page)
+        payload = {
+            "bvid": bvid,
+            "page": page,
+            "backend": backend,
+            "language": language,
+            "partial": partial,
+            "saved_at": time.time(),
+            "cues": cues,
+        }
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(p)
+        self._put_asr_mem_cache(bvid, page, payload)
+
+        # Backfill warm video cache entry if present with empty cues
+        cache_id = f"video_{bvid}_p{page}"
+        existing = self._read_cache(cache_id)
+        if existing is not None and not existing.get("cues"):
+            updated = dict(existing)
+            updated["cues"] = cues
+            updated["subtitle_source"] = f"local_asr:{backend}"
+            updated["subtitle_note"] = ""
+            self._write_cache(cache_id, updated)
+        return p
+
+    def _apply_asr_cache_if_empty(self, bundle: dict[str, Any]) -> dict[str, Any]:
+        if bundle.get("cues"):
+            return bundle
+        bvid = str(bundle.get("bvid") or "")
+        part = int(bundle.get("part") or 1)
+        hit = self._read_asr_cache(bvid, part)
+        if not hit:
+            return bundle
+        updated = dict(bundle)
+        updated["cues"] = hit["cues"]
+        updated["subtitle_source"] = f"local_asr:{hit.get('backend', 'local')}"
+        updated["subtitle_note"] = ""
+        return updated
 
     def _read_cache(self, key: str) -> dict[str, Any] | None:
         now = time.time()
@@ -195,6 +287,7 @@ class BiliClient:
         now = time.time()
         if force_all:
             self._mem_cache.clear()
+            self._asr_mem_cache.clear()
         removed_files = 0
         freed_bytes = 0
 
@@ -273,7 +366,7 @@ class BiliClient:
                 if cached is not None:
                     local_state = self.auth.load_state()
                     if cached.get("logged_in") or not local_state.is_logged_in:
-                        return cached
+                        return self._apply_asr_cache_if_empty(cached)
 
         self._maybe_cleanup_storage()
         state, refresh_info = await self.auth.ensure_fresh_session()
@@ -283,7 +376,7 @@ class BiliClient:
             if not refresh_cache:
                 cached = self._read_cache(cache_id)
                 if cached is not None and (cached.get("logged_in") or not state.is_logged_in):
-                    return cached
+                    return self._apply_asr_cache_if_empty(cached)
 
             view_params: dict[str, Any] = {}
             if target.bvid:
@@ -417,6 +510,14 @@ class BiliClient:
             (chapters, cues_raw, subtitle_source, subtitle_tracks, subtitle_note), ai_summary = (
                 await asyncio.gather(_fetch_player_and_subs(), _fetch_ai_summary())
             )
+
+            # Auto-hydrate from permanent local ASR cache when Bilibili has no official/AI subtitles
+            if not cues_raw:
+                asr_cached = self._read_asr_cache(bvid, part_idx + 1)
+                if asr_cached:
+                    cues_raw = list(asr_cached["cues"])
+                    subtitle_source = f"local_asr:{asr_cached.get('backend', 'local')}"
+                    subtitle_note = ""
 
             raw_desc = str(v.get("desc") or "").strip()
             if len(raw_desc) > _MAX_DESC_CHARS:
@@ -947,16 +1048,128 @@ class BiliClient:
         page: int | None = None,
         transcribe: str | None = None,
     ) -> dict[str, Any]:
-        """Extract keyframes, patch-aligned slides/peaks/storyboard grids, audio (.m4a), or clips (.mp4)."""
+        """Extract keyframes, patch-aligned slides/peaks/storyboard grids, audio/podcast (.m4a), or clips (.mp4)."""
+        want_asr = (transcribe or "").strip().lower() in ("local", "auto", "whisper")
+
+        # Ultra-fast zero-HTTP / zero-bundle / zero-FFmpeg path for cached local ASR
+        if mode in ("audio", "podcast") and want_asr and start_time is None and not _is_shortlink(url_or_id):
+            direct = parse_video_id_sync(url_or_id, page_override=page)
+            if direct.bvid:
+                asr_hit = self._read_asr_cache(direct.bvid, direct.page)
+                if asr_hit and not asr_hit.get("partial") and asr_hit.get("cues"):
+                    cached_cues = [
+                        SubtitleCue(start=c["start"], end=c["end"], text=c["text"])
+                        for c in asr_hit["cues"]
+                    ]
+                    out_dir_fast = self.media_dir / f"{direct.bvid}_p{direct.page}"
+                    existing_audio = out_dir_fast / (
+                        "podcast_full.m4a" if mode == "podcast" else "audio_full.m4a"
+                    )
+                    return {
+                        "bvid": direct.bvid,
+                        "mode": mode,
+                        "path": str(existing_audio) if existing_audio.is_file() else "",
+                        "asr_cache_hit": True,
+                        "local_asr": {
+                            "ok": True,
+                            "backend": str(asr_hit.get("backend") or "local_asr"),
+                            "cue_count": len(cached_cues),
+                            "cached": True,
+                        },
+                        "transcript": slice_transcript(cached_cues, max_chars=4500),
+                        "hint": "Loaded permanently cached local ASR transcript (zero FFmpeg/re-transcription).",
+                    }
+
+        bundle = await self.fetch_video_bundle(url_or_id, page=page)
+        bvid = str(bundle["bvid"])
+        cid = int(bundle["cid"])
+        part_num = int(bundle["part"])
+        out_dir = self.media_dir / f"{bvid}_p{part_num}"
+
+        # Fallback cached ASR hit (for shortlinks / av IDs resolved via fetch_video_bundle)
+        if mode in ("audio", "podcast") and want_asr and start_time is None:
+            asr_hit = self._read_asr_cache(bvid, part_num)
+            if asr_hit and not asr_hit.get("partial") and asr_hit.get("cues"):
+                cached_cues = [
+                    SubtitleCue(start=c["start"], end=c["end"], text=c["text"])
+                    for c in asr_hit["cues"]
+                ]
+                existing_audio = out_dir / ("podcast_full.m4a" if mode == "podcast" else "audio_full.m4a")
+                return {
+                    "bvid": bvid,
+                    "mode": mode,
+                    "path": str(existing_audio) if existing_audio.is_file() else "",
+                    "asr_cache_hit": True,
+                    "local_asr": {
+                        "ok": True,
+                        "backend": str(asr_hit.get("backend") or "local_asr"),
+                        "cue_count": len(cached_cues),
+                        "cached": True,
+                    },
+                    "transcript": slice_transcript(cached_cues, max_chars=4500),
+                    "hint": "Loaded permanently cached local ASR transcript (zero FFmpeg/re-transcription).",
+                }
+
+        # Zero-HTTP / zero-FFmpeg fast path when the exact audio/podcast segment is already cached on disk
+        if mode in ("audio", "podcast"):
+            start_s_pre = parse_timestamp(start_time) if start_time is not None else 0.0
+            max_seg_pre = 1800.0 if mode == "podcast" else 600.0
+            seg_dur_pre = min(duration_sec, max_seg_pre) if (start_time is not None and duration_sec > 0) else 0.0
+            tag_pre = (
+                f"{mode}_{int(round(start_s_pre))}s_{int(round(seg_dur_pre))}s"
+                if start_time is not None
+                else f"{mode}_full"
+            )
+            cached_m4a = out_dir / f"{tag_pre}.m4a"
+            if cached_m4a.is_file() and cached_m4a.stat().st_size > 0:
+                audio_res_fast: dict[str, Any] = {
+                    "bvid": bvid,
+                    "mode": mode,
+                    "audio_codec_mode": "cached_file",
+                    "path": str(cached_m4a),
+                    "bytes": cached_m4a.stat().st_size,
+                    "hint": "Listen directly via read_file(Path=..., AudioOptions=...) without needing local Whisper.",
+                }
+                if want_asr:
+                    from agy_bili.asr_fallback import transcribe_audio_local
+
+                    asr = await asyncio.to_thread(transcribe_audio_local, cached_m4a, offset_sec=start_s_pre)
+                    audio_res_fast["local_asr"] = {
+                        "ok": asr["ok"],
+                        "backend": asr["backend"],
+                        "cue_count": len(asr.get("cues") or []),
+                        "message": asr.get("message", ""),
+                    }
+                    if asr["ok"] and asr.get("cues"):
+                        cues_fast = [
+                            SubtitleCue(start=c["start"], end=c["end"], text=c["text"])
+                            for c in asr["cues"]
+                        ]
+                        audio_res_fast["transcript"] = slice_transcript(cues_fast, max_chars=4500)
+                        self._write_asr_cache(
+                            bvid,
+                            part_num,
+                            backend=str(asr["backend"]),
+                            language=str(asr.get("language") or "auto"),
+                            cues=asr["cues"],
+                            partial=(start_time is not None),
+                        )
+                        audio_res_fast["asr_cached"] = True
+                        bundle_copy = dict(bundle)
+                        bundle_copy["cues"] = asr["cues"]
+                        bundle_copy["subtitle_source"] = f"local_asr:{asr['backend']}"
+                        try:
+                            self.vault.index_video_bundle(bundle_copy)
+                        except Exception:
+                            pass
+                return audio_res_fast
+
         ffmpeg_bin = _find_ffmpeg()
         if not ffmpeg_bin:
             raise RuntimeError(
                 "FFmpeg was not found on PATH. Install FFmpeg to use frame/audio/clip extraction."
             )
 
-        bundle = await self.fetch_video_bundle(url_or_id, page=page)
-        bvid = str(bundle["bvid"])
-        cid = int(bundle["cid"])
         state, _ = await self.auth.ensure_fresh_session()
 
         async with self.auth.build_client(state, timeout=20.0) as client:
@@ -974,7 +1187,6 @@ class BiliClient:
             f"{cookie_line}"
         )
 
-        out_dir = self.media_dir / f"{bvid}_p{bundle['part']}"
         out_dir.mkdir(parents=True, exist_ok=True)
 
         proxy_cfg = get_proxy_settings()
@@ -1018,7 +1230,14 @@ class BiliClient:
                     "3",
                     str(out_jpg),
                 ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45, env=ff_env)
+                proc = await asyncio.to_thread(
+                    subprocess.run,
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                    env=ff_env,
+                )
                 if proc.returncode != 0 or not out_jpg.is_file():
                     raise RuntimeError(f"FFmpeg frame capture failed at {sec}s: {proc.stderr.strip()}")
                 frames.append(
@@ -1036,32 +1255,112 @@ class BiliClient:
                 "hint": "Inspect any saved frame using read_file(Path=...) with ImageOptions.",
             }
 
-        if mode == "audio":
+        if mode in ("audio", "podcast"):
+            start_s = parse_timestamp(start_time) if start_time is not None else 0.0
             stream_url = audio_url or video_url
             if not stream_url:
                 raise RuntimeError("No audio stream returned by Bilibili playurl API.")
-            start_s = parse_timestamp(start_time) if start_time is not None else 0.0
-            tag = f"audio_{int(round(start_s))}s" if start_time is not None else "audio_full"
+            is_podcast = mode == "podcast"
+            max_seg = 1800.0 if is_podcast else 600.0
+            seg_dur = min(duration_sec, max_seg) if (start_time is not None and duration_sec > 0) else 0.0
+            tag = (
+                f"{mode}_{int(round(start_s))}s_{int(round(seg_dur))}s"
+                if start_time is not None
+                else f"{mode}_full"
+            )
             out_m4a = out_dir / f"{tag}.m4a"
-            cmd = [*ff_base, "-headers", ff_headers]
-            if start_time is not None:
-                cmd += ["-ss", f"{start_s:.2f}"]
-            cmd += ["-i", stream_url]
-            if start_time is not None and duration_sec > 0:
-                cmd += ["-t", f"{min(duration_sec, 600.0):.2f}"]
-            cmd += ["-vn", "-c:a", "aac", "-b:a", "64k", str(out_m4a)]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=ff_env)
-            if proc.returncode != 0 or not out_m4a.is_file():
-                raise RuntimeError(f"FFmpeg audio extraction failed: {proc.stderr.strip()}")
+
+            codec_mode = "speech_32k_16khz" if is_podcast else "aac_64k"
+            if out_m4a.is_file() and out_m4a.stat().st_size > 0:
+                codec_mode = "cached_file"
+            else:
+                base_in_args = [*ff_base, "-headers", ff_headers]
+                if start_time is not None:
+                    base_in_args += ["-ss", f"{start_s:.2f}"]
+                base_in_args += ["-i", stream_url]
+                if seg_dur > 0:
+                    base_in_args += ["-t", f"{seg_dur:.2f}"]
+
+                if is_podcast:
+                    cmd = [
+                        *base_in_args,
+                        "-vn",
+                        "-ac",
+                        "1",
+                        "-ar",
+                        "16000",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "32k",
+                        "-movflags",
+                        "+faststart",
+                        str(out_m4a),
+                    ]
+                    proc = await asyncio.to_thread(
+                        subprocess.run,
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=240,
+                        env=ff_env,
+                    )
+                elif audio_url is not None:
+                    # Fast path: zero-reencode stream copy directly from Bilibili DASH AAC audio
+                    copy_cmd = [
+                        *base_in_args,
+                        "-vn",
+                        "-c:a",
+                        "copy",
+                        "-movflags",
+                        "+faststart",
+                        str(out_m4a),
+                    ]
+                    proc = await asyncio.to_thread(
+                        subprocess.run,
+                        copy_cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                        env=ff_env,
+                    )
+                    if proc.returncode == 0 and out_m4a.is_file() and out_m4a.stat().st_size > 0:
+                        codec_mode = "stream_copy"
+                    else:
+                        fallback_cmd = [*base_in_args, "-vn", "-c:a", "aac", "-b:a", "64k", str(out_m4a)]
+                        proc = await asyncio.to_thread(
+                            subprocess.run,
+                            fallback_cmd,
+                            capture_output=True,
+                            text=True,
+                            timeout=180,
+                            env=ff_env,
+                        )
+                else:
+                    fallback_cmd = [*base_in_args, "-vn", "-c:a", "aac", "-b:a", "64k", str(out_m4a)]
+                    proc = await asyncio.to_thread(
+                        subprocess.run,
+                        fallback_cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                        env=ff_env,
+                    )
+
+                if proc.returncode != 0 or not out_m4a.is_file():
+                    raise RuntimeError(f"FFmpeg audio extraction failed: {proc.stderr.strip()}")
             audio_res: dict[str, Any] = {
                 "bvid": bvid,
-                "mode": "audio",
+                "mode": mode,
+                "audio_codec_mode": codec_mode,
                 "path": str(out_m4a),
                 "bytes": out_m4a.stat().st_size,
                 "hint": "Listen directly via read_file(Path=..., AudioOptions=...) without needing local Whisper.",
             }
-            if (transcribe or "").strip().lower() in ("local", "auto", "whisper"):
-                asr = transcribe_audio_local(out_m4a)
+            if want_asr:
+                from agy_bili.asr_fallback import transcribe_audio_local
+
+                asr = await asyncio.to_thread(transcribe_audio_local, out_m4a, offset_sec=start_s)
                 audio_res["local_asr"] = {
                     "ok": asr["ok"],
                     "backend": asr["backend"],
@@ -1074,6 +1373,15 @@ class BiliClient:
                         for c in asr["cues"]
                     ]
                     audio_res["transcript"] = slice_transcript(cues, max_chars=4500)
+                    self._write_asr_cache(
+                        bvid,
+                        part_num,
+                        backend=str(asr["backend"]),
+                        language=str(asr.get("language") or "auto"),
+                        cues=asr["cues"],
+                        partial=(start_time is not None),
+                    )
+                    audio_res["asr_cached"] = True
                     bundle_copy = dict(bundle)
                     bundle_copy["cues"] = asr["cues"]
                     bundle_copy["subtitle_source"] = f"local_asr:{asr['backend']}"
@@ -1132,7 +1440,14 @@ class BiliClient:
                 "+faststart",
                 str(out_mp4),
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=ff_env)
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                env=ff_env,
+            )
             if proc.returncode != 0 or not out_mp4.is_file():
                 raise RuntimeError(f"FFmpeg clip extraction failed: {proc.stderr.strip()}")
             return {
@@ -1296,6 +1611,21 @@ class BiliClient:
             if mode == "slides":
                 result["candidates_sampled"] = sampled_candidates
                 result["distinct_slides"] = len(sheet_tiles)
+                if bundle.get("cues"):
+                    from agy_bili.study_pack import align_slides_with_transcript
+
+                    anchors = align_slides_with_transcript(
+                        [t.seconds for t in sheet_tiles],
+                        bundle["cues"],
+                        max_excerpt_chars=52,
+                    )
+                    compact_anchors = [
+                        {"slide": a["slide"], "time": a["time"], "excerpt": a["excerpt"]}
+                        for a in anchors
+                        if a.get("excerpt")
+                    ]
+                    if compact_anchors:
+                        result["slide_anchors"] = compact_anchors
             if mode == "peaks":
                 captured_secs = {round(t.seconds, 2) for t in sheet_tiles}
                 result["total_danmaku"] = total_danmaku
@@ -1305,7 +1635,7 @@ class BiliClient:
             return result
 
         raise ValueError(
-            f"Unsupported media mode: {mode!r}. Use 'frames', 'storyboard', 'peaks', 'slides', 'audio', or 'clip'."
+            f"Unsupported media mode: {mode!r}. Use 'frames', 'storyboard', 'peaks', 'slides', 'audio', 'podcast', or 'clip'."
         )
 
     async def search_videos(
@@ -1854,25 +2184,66 @@ class BiliClient:
         return str(info["markdown"])
 
     async def doctor(self) -> dict[str, Any]:
-        """Run end-to-end health check of auth, WBI reachability, FFmpeg, and local storage."""
+        """Run end-to-end health check of auth, WBI/Passport egress, TUN/proxy, FFmpeg, ASR, and storage."""
         status = await self.auth.get_status(verify_remote=True)
         ffmpeg_path = _find_ffmpeg()
-        wbi_ok = False
-        wbi_err = ""
-        try:
-            async with self.auth.build_client(timeout=12.0) as client:
-                await self.wbi.get_keys(client, force_refresh=True)
-            wbi_ok = True
-        except Exception as exc:
-            wbi_err = str(exc)
+        proxy_cfg = get_proxy_settings()
+        sys_proxy = detect_system_proxy_env()
+
+        async def _probe_wbi() -> tuple[bool, str, float]:
+            t0 = time.perf_counter()
+            try:
+                async with self.auth.build_client(timeout=12.0) as client:
+                    await self.wbi.get_keys(client, force_refresh=True)
+                return True, "", round((time.perf_counter() - t0) * 1000.0, 1)
+            except Exception as exc:
+                return False, str(exc), round((time.perf_counter() - t0) * 1000.0, 1)
+
+        async def _probe_passport() -> tuple[bool, str, float]:
+            t0 = time.perf_counter()
+            try:
+                async with self.auth.build_client(timeout=10.0) as client:
+                    resp = await client.get(
+                        "https://passport.bilibili.com/x/passport-login/web/qrcode/poll",
+                        params={"qrcode_key": "0"},
+                    )
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                    if resp.status_code == 412:
+                        return False, "HTTP 412 anti-bot block on passport.bilibili.com", elapsed
+                    resp.raise_for_status()
+                    data = resp.json()
+                    if isinstance(data, dict) and "code" in data:
+                        return True, "", elapsed
+                    return False, f"Unexpected passport response (HTTP {resp.status_code})", elapsed
+            except Exception as exc:
+                return False, str(exc), round((time.perf_counter() - t0) * 1000.0, 1)
+
+        (wbi_ok, wbi_err, wbi_ms), (passport_ok, passport_err, passport_ms) = await asyncio.gather(
+            _probe_wbi(), _probe_passport()
+        )
 
         cache_files = list(self.cache_dir.glob("*.json"))
+        asr_cache_files = list(self.asr_cache_dir.glob("*.json"))
         media_files = [p for p in self.media_dir.rglob("*") if p.is_file()]
         media_bytes = sum(p.stat().st_size for p in media_files)
-        proxy_cfg = get_proxy_settings()
+        from agy_bili.asr_fallback import detect_local_asr
+
         vault_stats = self.vault.stats()
-        asr_info = detect_local_asr()
+        asr_info = detect_local_asr(include_hardware=True, probe_gpu=False)
+
         repair_hints: list[str] = []
+        combined_err = f"{wbi_err} {passport_err}".lower()
+        if wbi_ok and passport_ok:
+            network_diagnosis = (
+                "ok_bypassed_system_proxy"
+                if (proxy_cfg["mode"] == "direct" and sys_proxy)
+                else "ok"
+            )
+        elif any(tok in combined_err for tok in ("412", "-352", "timeout", "timed out", "connect", "ssl")):
+            network_diagnosis = "overseas_or_tun_blocked"
+        else:
+            network_diagnosis = "degraded"
+
         if not status.get("logged_in"):
             repair_hints.append("Login: run `agy-bili login` or call bili_login(action='start').")
         if not ffmpeg_path:
@@ -1882,19 +2253,36 @@ class BiliClient:
                 repair_hints.append("Install FFmpeg: `brew install ffmpeg`")
             else:
                 repair_hints.append("Install FFmpeg: `sudo apt install ffmpeg`")
-        if not wbi_ok:
-            repair_hints.append("WBI unreachable: try setting `AGY_BILI_PROXY=system` or check network.")
+        if not wbi_ok or not passport_ok:
+            if proxy_cfg["mode"] == "direct":
+                repair_hints.append(
+                    "Clash TUN / VPN users: add DIRECT rules for `bilibili.com` & `bilivideo.com`; "
+                    "overseas/US IPs: set `AGY_BILI_PROXY=http://<cn-or-hk-proxy>` or `AGY_BILI_PROXY=system`."
+                )
+            else:
+                repair_hints.append(
+                    "Proxy mode active but Bilibili endpoint failed: try `AGY_BILI_PROXY=direct` or switch to a CN/HK node."
+                )
 
         return {
+            "profile": self.profile or "default",
+            "available_profiles": list_profiles(),
             "data_dir": str(self.data_dir),
             "proxy_mode": proxy_cfg["mode"],
             "proxy_url": proxy_cfg["proxy"] or "",
+            "system_proxy_detected": bool(sys_proxy),
+            "network_diagnosis": network_diagnosis,
             "auth": status,
             "wbi_keys_ok": wbi_ok,
+            "wbi_ms": wbi_ms,
             "wbi_error": wbi_err,
+            "passport_ok": passport_ok,
+            "passport_ms": passport_ms,
+            "passport_error": passport_err,
             "ffmpeg_path": ffmpeg_path or "",
             "ffmpeg_ok": bool(ffmpeg_path),
             "cached_videos": len(cache_files),
+            "asr_cached_videos": len(asr_cache_files),
             "media_files": len(media_files),
             "media_mb": round(media_bytes / (1024 * 1024), 2),
             "vault": vault_stats,

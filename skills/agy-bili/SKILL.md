@@ -32,14 +32,14 @@ Follow this layered workflow to maximize accuracy while minimizing multimodal & 
 - For tutorials/reviews/guides, call `bili_comments(url=..., sort="latest", limit=15)` to catch real-world gotchas and outdated steps.
 
 ## 4. On-Demand Visuals & No-Subtitle Audio (`bili_media` + Native `read_file`)
-- **PPT / slide / code / game-build visual scan (`mode="slides"`)**: Oversamples via HTTP Range-Seek, filters dark/blank transitions and near-duplicate frames via perceptual dHash, and stitches distinct slides into ONE 32px patch-aligned contact sheet.
+- **PPT / slide / code / game-build visual scan (`mode="slides"`)**: Oversamples via HTTP Range-Seek, filters dark/blank transitions and near-duplicate frames via perceptual dHash, stitches distinct slides into ONE 32px patch-aligned contact sheet, and attaches compact `slide_anchors` aligned to subtitles/ASR.
 - **Danmaku-peak weighted visual scan (`mode="peaks"`)**: Ranks highest-density/study-keyword danmaku moments into ONE 32px patch-aligned weighted sheet (larger hero tiles for Top-1/Top-2).
 - **Uniform scan (`mode="storyboard"`)** / **Exact zoom (`mode="frames", timestamps=[...]`)** / **Motion clip (`mode="clip"`)**: Inspect returned image/video path with `read_file`.
-- **No subtitles (`mode="audio"`)**: Extract lightweight `.m4a` and listen via `read_file(..., AudioOptions=...)`, or pass `transcribe="local"` to use optional installed local `faster-whisper`/`whisper-cli`.
+- **No subtitles & podcasts (`mode="audio"` / `mode="podcast"`)**: Fast stream-copy `.m4a` (or 32k 16kHz mono `podcast` mode) to listen via `read_file(..., AudioOptions=...)`, or pass `transcribe="local"` (`agy-bili setup-asr`) which permanently caches transcripts in `~/.agy-bili/asr_cache/` and auto-hydrates future `bili_extract` calls.
 
-## 5. Discovery, Feeds & Offline Vault (`bili_search`, `bili_list`)
+## 5. Discovery, Feeds, Profiles & Offline Vault (`bili_search`, `bili_list`)
 - `bili_list(source="vault", query="...")` searches your local SQLite FTS5 vault (`~/.agy-bili/vault.db`) in milliseconds across all previously read videos, subtitles, dynamics, and indexed favorites—returning compact Top-K snippets with zero network calls.
-- Also supports `history`, `toview`, `fav`, and `user`.
+- Also supports `history`, `toview`, `fav`, and `user`. Isolate read-only accounts via `--profile <name>` or `AGY_BILI_PROFILE=<name>`.
 
 ## 6. Diagnostics
-- Run `bili_doctor()` for login, WBI, FFmpeg, local FTS5 vault, optional offline ASR, and OS-specific repair commands.
+- Run `bili_doctor()` for login, WBI+Passport dual egress & Clash TUN/proxy hints, FFmpeg, local FTS5 vault, hardware-aware offline ASR (`agy-bili setup-asr`), and OS-specific repair commands.

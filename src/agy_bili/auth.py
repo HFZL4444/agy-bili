@@ -36,14 +36,63 @@ JNrRuoEUXpabUzGB8QIDAQAB
 
 _REFRESH_CHECK_INTERVAL_SEC = 12 * 3600
 _CORRESPOND_CSRF_RE = re.compile(r'<div id="1-name">([^<]+)</div>')
+_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+_PROXY_CREDS_RE = re.compile(r"(https?://|socks5h?://)([^/@\s]+)@", re.IGNORECASE)
 
 
-def get_data_dir() -> Path:
-    """Return local state directory (`~/.agy-bili` or `$AGY_BILI_HOME`)."""
+def normalize_profile_name(profile: str | None) -> str:
+    """Validate and normalize an optional read-only profile name (`''` means default)."""
+    raw = (profile or "").strip()
+    if not raw or raw.lower() == "default":
+        return ""
+    if ".." in raw or not _PROFILE_NAME_RE.match(raw):
+        raise ValueError(
+            f"Invalid profile name: {profile!r}. Use 1-32 letters, digits, '.', '_', or '-'."
+        )
+    return raw
+
+
+def get_active_profile(profile: str | None = None) -> str:
+    """Return active profile name from explicit override or `AGY_BILI_PROFILE` (`''` = default)."""
+    raw = profile if profile is not None else os.environ.get("AGY_BILI_PROFILE")
+    return normalize_profile_name(raw)
+
+
+def get_base_data_dir() -> Path:
+    """Return root state directory (`~/.agy-bili` or `$AGY_BILI_HOME`)."""
     env_dir = os.environ.get("AGY_BILI_HOME")
-    base = Path(env_dir).expanduser() if env_dir else Path.home() / ".agy-bili"
-    base.mkdir(parents=True, exist_ok=True)
-    return base
+    return Path(env_dir).expanduser() if env_dir else Path.home() / ".agy-bili"
+
+
+def get_data_dir(profile: str | None = None) -> Path:
+    """Return local state directory (`~/.agy-bili`, or `~/.agy-bili/profiles/<name>` when profiled)."""
+    base = get_base_data_dir()
+    prof = get_active_profile(profile)
+    target = (base / "profiles" / prof) if prof else base
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def list_profiles(base_dir: Path | None = None) -> list[str]:
+    """List available local profile names (always includes `'default'`)."""
+    base = base_dir if base_dir is not None else get_base_data_dir()
+    names = ["default"]
+    prof_root = base / "profiles"
+    if prof_root.is_dir():
+        for child in sorted(prof_root.iterdir()):
+            if child.is_dir() and _PROFILE_NAME_RE.match(child.name):
+                names.append(child.name)
+    return names
+
+
+def detect_system_proxy_env() -> dict[str, str]:
+    """Return active system proxy env vars with any embedded credentials redacted."""
+    found: dict[str, str] = {}
+    for key in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
+        val = (os.environ.get(key) or "").strip()
+        if val:
+            found[key] = _PROXY_CREDS_RE.sub(r"\1***@", val)
+    return found
 
 
 def get_proxy_settings() -> dict[str, Any]:

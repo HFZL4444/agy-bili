@@ -41,6 +41,8 @@ BUDGETS: dict[str, float] = {
     "slides_peak_mb": 35.0,
     "warm_cache_ms": 120.0,
     "hot_mem_cache_ms": 15.0,
+    "asr_cache_hit_ms": 15.0,
+    "timeline_align_ms": 10.0,
     "transcript_slice_ms": 30.0,
     "vault_search_ms": 120.0,
     "slides_grid_ms": 1500.0,
@@ -216,9 +218,17 @@ def _make_synthetic_bundle(cue_count: int = 2000) -> dict[str, Any]:
 
 
 async def _bench_video_vault_and_wire() -> dict[str, Any]:
-    from agy_bili.client import BiliClient
+    from agy_bili.client import BiliClient, _select_best_subtitle
     from agy_bili.mcp_server import _to_json
+    from agy_bili.study_pack import align_slides_with_transcript
     from agy_bili.transcript import SubtitleCue, slice_transcript
+
+    # Regression guard: human-uploaded 'zh' must strictly outrank 'ai-zh'
+    best_sub = _select_best_subtitle(
+        [{"lan": "ai-zh", "lan_doc": "中文（自动生成）"}, {"lan": "zh", "lan_doc": "中文"}]
+    )
+    if not best_sub or best_sub.get("lan") != "zh":
+        raise RuntimeError(f"Subtitle priority regression: expected 'zh', got {best_sub!r}")
 
     bundle = _make_synthetic_bundle(2000)
 
@@ -240,6 +250,28 @@ async def _bench_video_vault_and_wire() -> dict[str, Any]:
         res_p1 = await cli.extract_video("BV1Bench0001", cursor=next_cursor, max_chars=4500)
         hot_mem_cache_ms = (time.perf_counter() - th0) * 1000.0
         res_ov = await cli.extract_video("BV1Bench0001", overview=True, max_chars=4500)
+
+        # 1b. Measure permanent local ASR cache zero-FFmpeg hit latency & timeline alignment
+        cli._write_asr_cache(
+            "BV1Bench0001",
+            1,
+            backend="faster-whisper (base)",
+            language="zh",
+            cues=bundle["cues"][:60],
+        )
+        ta0 = time.perf_counter()
+        asr_res = await cli.extract_media("BV1Bench0001", mode="audio", transcribe="local")
+        asr_cache_hit_ms = (time.perf_counter() - ta0) * 1000.0
+        if not asr_res.get("asr_cache_hit"):
+            raise RuntimeError("Expected instant asr_cache_hit=True on cached local ASR video.")
+
+        ttl0 = time.perf_counter()
+        aligned = align_slides_with_transcript(
+            [float(i * 600) for i in range(9)], bundle["cues"], max_excerpt_chars=60
+        )
+        timeline_align_ms = (time.perf_counter() - ttl0) * 1000.0
+        if len(aligned) != 9:
+            raise RuntimeError(f"Unexpected timeline alignment count: {len(aligned)}")
 
         # 2. Measure 2000-cue transcript slicing + query
         cues = [SubtitleCue(start=c["start"], end=c["end"], text=c["text"]) for c in bundle["cues"]]
@@ -285,6 +317,8 @@ async def _bench_video_vault_and_wire() -> dict[str, Any]:
     return {
         "warm_cache_ms": round(warm_cache_ms, 2),
         "hot_mem_cache_ms": round(hot_mem_cache_ms, 2),
+        "asr_cache_hit_ms": round(asr_cache_hit_ms, 2),
+        "timeline_align_ms": round(timeline_align_ms, 2),
         "transcript_slice_ms": round(transcript_slice_ms, 2),
         "vault_index_ms": round(vault_index_ms, 2),
         "vault_search_ms": round(vault_search_ms, 2),
@@ -469,6 +503,8 @@ def main() -> int:
     print(f"  MCP cold import      : {metrics['import_ms']} ms{_fmt_delta(metrics['import_ms'], _p('import_ms'), 'ms')}")
     print(f"  Warm disk cache read : {metrics['warm_cache_ms']} ms (budget <= {BUDGETS['warm_cache_ms']} ms){_fmt_delta(metrics['warm_cache_ms'], _p('warm_cache_ms'), 'ms')}")
     print(f"  Hot memory page read : {metrics['hot_mem_cache_ms']} ms (budget <= {BUDGETS['hot_mem_cache_ms']} ms)")
+    print(f"  Local ASR cache hit  : {metrics['asr_cache_hit_ms']} ms (budget <= {BUDGETS['asr_cache_hit_ms']} ms)")
+    print(f"  Slide×Cue alignment  : {metrics['timeline_align_ms']} ms (budget <= {BUDGETS['timeline_align_ms']} ms)")
     print(f"  2000-cue query slice : {metrics['transcript_slice_ms']} ms (budget <= {BUDGETS['transcript_slice_ms']} ms)")
     print(f"  Vault FTS5 index     : {metrics['vault_index_ms']} ms | CJK+EN search: {metrics['vault_search_ms']} ms (budget <= {BUDGETS['vault_search_ms']} ms)")
     print(f"  12-frame slides grid : {metrics['slides_grid_ms']} ms -> {metrics['slides_dims']} ({metrics['slides_jpg_kb']} KB, aligned={metrics['slides_patch_aligned']})")

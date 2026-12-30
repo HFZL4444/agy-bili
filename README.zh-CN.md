@@ -35,6 +35,10 @@
   - 支持直接让 AI 搜 B 站视频（按综合/最新/播放量/收藏排序）并串联字幕与最新评论避坑。
   - 支持读取本人**最近观看历史（`history`）**（看完视频连链接都不用复制，直接说“总结我刚才看的视频”）、**稍后再看（`toview`）**、**收藏夹（`fav`）**与指定 **UP 主近期投稿（`user`）**。
   - CLI 支持 `agy-bili note <链接> -o note.md` 一键导出带 YAML 头信息、B 站官方 AI 摘要、章节导航、完整时间轴文稿与精选评论的 Obsidian / Notion 笔记。
+- **零门槛本地ASR闭环、听觉×视觉时间轴合流、多账号隔离与Doctor 2.0（`v0.8.0`）**：
+  - 新增硬件自适应离线转写向导`agy-bili setup-asr`（纯标准库探测NVIDIA CUDA/Apple Silicon/CPU，主包零强制重依赖，兼容`faster-whisper`、`whisper.cpp`与OpenAI`whisper`），转写稿永久落盘`~/.agy-bili/asr_cache/`并自动接管后续`bili_extract`/搜索/笔记，实现“一次转写、终身免算力”毫秒直出。
+  - `mode="slides"`与Obsidian图文笔记支持PPT翻页×口述原话时间轴精准合流；DASH音频默认`-c:a copy`零重编码直拷提速3–5倍，并新增32k 16kHz单声道`mode="podcast"`纯音频省流模式。
+  - 新增多账号只读档案隔离（`--profile <name>` / `AGY_BILI_PROFILE`）、`bili_doctor` WBI+扫码双通道与Clash TUN/海外出口自检，并修复B站人工上传`zh`字幕严格优先于`ai-zh`空耳字幕。
 - **图文一体学习包、连载增量追更、Anki闪卡与只读收藏夹导出（`v0.7.0`）**：
   - 导出单视频或整套多P/合集笔记时，可选`--with-slides`自动内嵌去重PPT板书拼图、`--with-peaks`标记🔥高能弹幕考点、`--anki-csv`生成UTF-8-SIG标准Anki复习闪卡CSV。
   - 连载课程导出目录自动维护`manifest.json`，UP主更新新分P后再次导出自动跳过已同步集数、只增量补拉新增分P并刷新`00_课程总目录.md`。
