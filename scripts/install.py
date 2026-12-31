@@ -63,6 +63,16 @@ def _patch_sidecar_config(plugin_dir: Path, python_exe: Path) -> None:
     sc_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def _pip_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Strip SOCKS proxy env vars so pip inside a fresh venv (without PySocks) won't fail."""
+    env = dict(os.environ if base_env is None else base_env)
+    for key in list(env.keys()):
+        if key.lower() in {"http_proxy", "https_proxy", "all_proxy"}:
+            if env[key].strip().lower().startswith("socks"):
+                env.pop(key, None)
+    return env
+
+
 def install(
     target_dir: Path,
     *,
@@ -94,6 +104,7 @@ def install(
         chosen_py = _venv_python(REPO_ROOT / ".venv")
         subprocess.run(
             [str(chosen_py), "-m", "pip", "install", "-e", str(REPO_ROOT), "--no-deps", "-q"],
+            env=_pip_env(),
             check=True,
         )
     else:
@@ -104,7 +115,11 @@ def install(
             subprocess.run([base_py, "-m", "venv", str(venv_dir)], check=True)
         chosen_py = _venv_python(venv_dir)
         print("Installing agy-bili dependencies into plugin venv ...")
-        subprocess.run([str(chosen_py), "-m", "pip", "install", "-q", str(target_dir)], check=True)
+        subprocess.run(
+            [str(chosen_py), "-m", "pip", "install", "-q", str(target_dir)],
+            env=_pip_env(),
+            check=True,
+        )
 
     _write_mcp_config(target_dir, chosen_py)
     _patch_sidecar_config(target_dir, chosen_py)

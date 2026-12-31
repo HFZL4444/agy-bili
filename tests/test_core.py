@@ -185,7 +185,8 @@ async def test_poll_qr_login_surfaces_top_level_bilibili_api_error(
 
     def _fake_make_httpx_client(**kwargs) -> httpx.AsyncClient:
         headers = kwargs.get("headers") or {}
-        assert headers.get("Origin") == "https://passport.bilibili.com"
+        assert headers.get("Origin") == "https://www.bilibili.com"
+        assert headers.get("Referer") == "https://www.bilibili.com/"
         assert "buvid3=test_buvid3" in headers.get("Cookie", "")
 
         def _handler(request: httpx.Request) -> httpx.Response:
@@ -204,6 +205,160 @@ async def test_poll_qr_login_surfaces_top_level_bilibili_api_error(
     assert res["status"] == "error"
     assert res["code"] == 48007
     assert "当前账号暂不支持在本APP登录" in res["message"]
+
+
+async def test_start_qr_login_uses_main_site_headers(tmp_path: Path, monkeypatch) -> None:
+    import httpx
+
+    import agy_bili.auth as auth_mod
+
+    mgr = AuthManager(data_dir=tmp_path)
+    seen_headers: list[dict[str, str]] = []
+
+    async def _fake_anon() -> dict[str, str]:
+        return {"buvid3": "test_buvid3"}
+
+    def _fake_make_httpx_client(**kwargs) -> httpx.AsyncClient:
+        headers = dict(kwargs.get("headers") or {})
+        seen_headers.append(headers)
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.params.get("source") == "main-fe-header"
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "url": "https://passport.bilibili.com/h5-app/passport/login/scan?navhide=1",
+                        "qrcode_key": "dummy_qr_key",
+                    },
+                },
+            )
+
+        return httpx.AsyncClient(transport=httpx.MockTransport(_handler), headers=headers)
+
+    monkeypatch.setattr(mgr, "ensure_anon_cookies", _fake_anon)
+    monkeypatch.setattr(auth_mod, "make_httpx_client", _fake_make_httpx_client)
+
+    res = await mgr.start_qr_login()
+    assert res["status"] == "pending_scan"
+    assert seen_headers[0].get("Referer") == "https://www.bilibili.com/"
+    assert seen_headers[0].get("Origin") == "https://www.bilibili.com"
+
+
+async def test_poll_qr_login_fallback_extracts_refresh_token_from_redirect_url(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import httpx
+
+    import agy_bili.auth as auth_mod
+
+    for param_name in ("refresh_token", "ac_time_value"):
+        case_dir = tmp_path / param_name
+        mgr = AuthManager(data_dir=case_dir)
+
+        async def _fake_anon() -> dict[str, str]:
+            return {"buvid3": "test_buvid3"}
+
+        def _fake_make_httpx_client(**kwargs) -> httpx.AsyncClient:
+            headers = dict(kwargs.get("headers") or {})
+
+            def _handler(request: httpx.Request) -> httpx.Response:
+                url = str(request.url)
+                if "qrcode/poll" in url:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "code": 0,
+                            "data": {
+                                "code": 0,
+                                "refresh_token": "",
+                                "url": (
+                                    "https://passport.biligame.com/x/passport-login/web/crossDomain"
+                                    f"?SESSDATA=sess_1&bili_jct=csrf_1&{param_name}=tok_{param_name}"
+                                ),
+                            },
+                        },
+                    )
+                if "finger/spi" in url:
+                    return httpx.Response(200, json={"code": 0, "data": {}})
+                if "web-interface/nav" in url:
+                    return httpx.Response(
+                        200,
+                        json={"code": 0, "data": {"isLogin": True, "uname": "tester", "mid": 123}},
+                    )
+                return httpx.Response(200, json={"code": 0, "data": {}})
+
+            return httpx.AsyncClient(transport=httpx.MockTransport(_handler), headers=headers)
+
+        monkeypatch.setattr(mgr, "ensure_anon_cookies", _fake_anon)
+        monkeypatch.setattr(auth_mod, "make_httpx_client", _fake_make_httpx_client)
+
+        res = await mgr.poll_qr_login(qrcode_key="dummy_qr_key")
+        assert res["status"] == "logged_in"
+        assert res["has_refresh_token"] is True
+        assert mgr.load_state().refresh_token == f"tok_{param_name}"
+
+
+async def test_ensure_fresh_session_force_still_fresh_without_refresh_token(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import httpx
+
+    import agy_bili.auth as auth_mod
+    from agy_bili.auth import LoginState
+
+    mgr = AuthManager(data_dir=tmp_path)
+    mgr.save_state(
+        LoginState(
+            cookies={"SESSDATA": "sess_1", "bili_jct": "csrf_1"},
+            refresh_token="",
+            saved_at=1.0,
+            last_checked_at=1.0,
+        )
+    )
+
+    def _fake_make_httpx_client(**kwargs) -> httpx.AsyncClient:
+        def _handler(request: httpx.Request) -> httpx.Response:
+            assert "cookie/info" in str(request.url)
+            return httpx.Response(200, json={"code": 0, "data": {"refresh": False, "timestamp": 1}})
+
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(_handler), headers=kwargs.get("headers") or {}
+        )
+
+    monkeypatch.setattr(auth_mod, "make_httpx_client", _fake_make_httpx_client)
+
+    _, info = await mgr.ensure_fresh_session(force=True)
+    assert info["refreshed"] is False
+    assert info["reason"] == "still_fresh_no_refresh_token"
+    assert "still fresh" in info["message"]
+
+
+def test_install_pip_env_strips_socks_but_keeps_http() -> None:
+    import importlib.util
+
+    install_path = Path(__file__).resolve().parent.parent / "scripts" / "install.py"
+    spec = importlib.util.spec_from_file_location("agy_bili_install", install_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    cleaned = mod._pip_env(
+        {
+            "HTTP_PROXY": "http://127.0.0.1:10808",
+            "HTTPS_PROXY": "socks5://127.0.0.1:10808",
+            "ALL_PROXY": "socks://127.0.0.1:10808",
+            "http_proxy": "http://127.0.0.1:7890",
+            "all_proxy": "socks5h://127.0.0.1:10808",
+            "KEEP_ME": "1",
+        }
+    )
+    assert cleaned == {
+        "HTTP_PROXY": "http://127.0.0.1:10808",
+        "http_proxy": "http://127.0.0.1:7890",
+        "KEEP_ME": "1",
+    }
 
 
 
