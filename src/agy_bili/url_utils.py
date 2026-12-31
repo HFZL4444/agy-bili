@@ -3,14 +3,40 @@
 from __future__ import annotations
 
 import html
+import ipaddress
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 
-from agy_bili.auth import make_httpx_client
+from agy_bili.auth import DEFAULT_USER_AGENT, make_httpx_client
+
+ALLOWED_RESOLVE_DOMAINS: tuple[str, ...] = (
+    "bilibili.com",
+    "b23.tv",
+    "bili2233.cn",
+    "acg.tv",
+)
+ALLOWED_SUBTITLE_DOMAINS: tuple[str, ...] = (
+    "hdslb.com",
+    "bilibili.com",
+    "biliapi.net",
+    "biliapi.com",
+    "bilivideo.com",
+    "bilivideo.cn",
+    "bilivideo.net",
+    "biliimg.com",
+)
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+_ANON_REDIRECT_HEADERS: dict[str, str] = {
+    "User-Agent": DEFAULT_USER_AGENT,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Referer": "https://www.bilibili.com/",
+}
 
 _URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"'\]）)】]+")
 _BV_RE = re.compile(r"(BV[0-9A-Za-z]{10})")
@@ -126,6 +152,163 @@ def extract_url_from_text(raw: str) -> str:
     text = raw.strip()
     m = _URL_IN_TEXT_RE.search(text)
     return m.group(0) if m else text
+
+
+def is_allowed_bilibili_host(
+    host: str, allowed_domains: tuple[str, ...] = ALLOWED_RESOLVE_DOMAINS
+) -> bool:
+    """Return True if `host` exactly matches or is a subdomain of `allowed_domains`."""
+    raw = (host or "").strip().lower()
+    if not raw or ".." in raw:
+        return False
+    h = raw[:-1] if raw.endswith(".") else raw
+    if not h or h.endswith("."):
+        return False
+    return any(h == d or h.endswith("." + d) for d in allowed_domains)
+
+
+def validate_bilibili_url(
+    url: str, *, allowed_domains: tuple[str, ...] = ALLOWED_RESOLVE_DOMAINS
+) -> str:
+    """Validate that `url` is a safe HTTP(S) URL pointing to an allowlisted Bilibili domain."""
+    raw = (url or "").strip()
+    if not raw or any(ch in raw for ch in ("\r", "\n", "\x00", "\\")):
+        raise ValueError("Invalid or empty URL.")
+    parsed = urlparse(raw)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Disallowed URL scheme: {parsed.scheme!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("URL must not contain embedded credentials.")
+    port = parsed.port
+    if (scheme == "http" and port not in (None, 80)) or (
+        scheme == "https" and port not in (None, 443)
+    ):
+        raise ValueError(f"Disallowed non-standard URL port: {port!r}")
+    raw_host = (parsed.hostname or "").strip().lower()
+    if not raw_host or ".." in raw_host:
+        raise ValueError(f"Disallowed URL host: {raw_host!r}")
+    host = raw_host[:-1] if raw_host.endswith(".") else raw_host
+    if not host or host in ("localhost", "localhost.localdomain"):
+        raise ValueError(f"Disallowed URL host: {host!r}")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise ValueError(f"Disallowed IP address host in URL: {host!r}")
+    if not is_allowed_bilibili_host(host, allowed_domains):
+        raise ValueError(f"Disallowed non-Bilibili URL host: {host!r}")
+    return raw
+
+
+def _client_has_auth_state(client: httpx.AsyncClient) -> bool:
+    headers = getattr(client, "headers", None)
+    if headers and any(
+        str(k).lower() in ("cookie", "authorization", "proxy-authorization") for k in headers
+    ):
+        return True
+    cookies = getattr(client, "cookies", None)
+    if cookies:
+        return True
+    return getattr(client, "auth", None) is not None
+
+
+async def _follow_checked_redirects(
+    url: str,
+    *,
+    allowed_domains: tuple[str, ...],
+    timeout: float = 15.0,
+    max_redirects: int = 5,
+    client: httpx.AsyncClient | None = None,
+    stop_matcher: Callable[[str], ResolvedTarget | None] | None = None,
+) -> tuple[httpx.Response | None, ResolvedTarget | None]:
+    """Fetch an allowlisted Bilibili URL hop-by-hop anonymously without inheriting cookies/auth."""
+    current = validate_bilibili_url(url, allowed_domains=allowed_domains)
+    use_own = client is None or _client_has_auth_state(client)
+    http = (
+        make_httpx_client(
+            headers=dict(_ANON_REDIRECT_HEADERS),
+            timeout=timeout,
+            follow_redirects=False,
+        )
+        if use_own
+        else client
+    )
+    assert http is not None
+    redirects = 0
+    try:
+        while True:
+            current = validate_bilibili_url(current, allowed_domains=allowed_domains)
+            current_scheme = urlparse(current).scheme.lower()
+            if hasattr(http, "cookies") and http.cookies is not None:
+                http.cookies.clear()
+            req = http.build_request(
+                "GET",
+                current,
+                headers=dict(_ANON_REDIRECT_HEADERS),
+                cookies={},
+            )
+            for h_name in ("cookie", "authorization", "proxy-authorization"):
+                req.headers.pop(h_name, None)
+            resp = await http.send(req, auth=None, follow_redirects=False)
+
+            if resp.status_code in _REDIRECT_STATUS_CODES:
+                raw_location = resp.headers.get("location")
+                location = raw_location.strip() if raw_location is not None else ""
+                if not location:
+                    raise ValueError(
+                        f"Redirect response (HTTP {resp.status_code}) missing Location header."
+                    )
+                redirects += 1
+                if redirects > max_redirects:
+                    raise ValueError("Too many redirects while fetching Bilibili URL.")
+                next_url = validate_bilibili_url(
+                    urljoin(current, location), allowed_domains=allowed_domains
+                )
+                next_scheme = urlparse(next_url).scheme.lower()
+                if current_scheme == "https" and next_scheme == "http":
+                    raise ValueError("Disallowed HTTPS-to-HTTP redirect downgrade.")
+                if stop_matcher is not None:
+                    matched = stop_matcher(next_url)
+                    if matched is not None:
+                        return None, matched
+                current = next_url
+                continue
+
+            final_url = str(resp.url)
+            if final_url:
+                final_url = validate_bilibili_url(final_url, allowed_domains=allowed_domains)
+                if current_scheme == "https" and urlparse(final_url).scheme.lower() == "http":
+                    raise ValueError("Disallowed HTTPS-to-HTTP redirect downgrade.")
+                if stop_matcher is not None:
+                    matched = stop_matcher(final_url)
+                    if matched is not None:
+                        return resp, matched
+            return resp, None
+    finally:
+        if use_own:
+            await http.aclose()
+
+
+async def fetch_checked_bilibili_url(
+    url: str,
+    *,
+    allowed_domains: tuple[str, ...],
+    timeout: float = 15.0,
+    max_redirects: int = 5,
+    client: httpx.AsyncClient | None = None,
+) -> httpx.Response:
+    """Fetch an allowlisted Bilibili HTTP(S) URL anonymously, validating every redirect hop."""
+    resp, _ = await _follow_checked_redirects(
+        url,
+        allowed_domains=allowed_domains,
+        timeout=timeout,
+        max_redirects=max_redirects,
+        client=client,
+    )
+    assert resp is not None
+    return resp
 
 
 def parse_timestamp(value: str | int | float) -> float:
@@ -352,17 +535,15 @@ async def resolve_any_target(
     if direct is not None:
         return direct
 
-    if extracted.startswith(("http://", "https://")):
-        own_client = client is None
-        http = make_httpx_client(timeout=15.0) if own_client else client
-        try:
-            resp = await http.get(extracted)
-            final_url = str(resp.url)
-        finally:
-            if own_client:
-                await http.aclose()
-
-        resolved = _match_any_sync(final_url, page_override=page_override)
+    if extracted.lower().startswith(("http://", "https://")):
+        _, resolved = await _follow_checked_redirects(
+            extracted,
+            allowed_domains=ALLOWED_RESOLVE_DOMAINS,
+            timeout=15.0,
+            max_redirects=5,
+            client=client,
+            stop_matcher=lambda u: _match_any_sync(u, page_override=page_override),
+        )
         if resolved is not None:
             return resolved
 

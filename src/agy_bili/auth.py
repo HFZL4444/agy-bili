@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from agy_bili.errors import redact_proxy_url, sanitize_session_refresh, summarize_exception
+
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -37,7 +39,6 @@ JNrRuoEUXpabUzGB8QIDAQAB
 _REFRESH_CHECK_INTERVAL_SEC = 12 * 3600
 _CORRESPOND_CSRF_RE = re.compile(r'<div id="1-name">([^<]+)</div>')
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
-_PROXY_CREDS_RE = re.compile(r"(https?://|socks5h?://)([^/@\s]+)@", re.IGNORECASE)
 
 
 def normalize_profile_name(profile: str | None) -> str:
@@ -91,7 +92,7 @@ def detect_system_proxy_env() -> dict[str, str]:
     for key in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
         val = (os.environ.get(key) or "").strip()
         if val:
-            found[key] = _PROXY_CREDS_RE.sub(r"\1***@", val)
+            found[key] = redact_proxy_url(val)
     return found
 
 
@@ -595,7 +596,7 @@ class AuthManager:
                         self.save_state(state)
             except Exception as exc:
                 result["remote_valid"] = None
-                result["remote_error"] = str(exc)
+                result["remote_error"] = summarize_exception(exc)
 
         return result
 
@@ -668,14 +669,17 @@ class AuthManager:
                     },
                 )
                 rot_json = rot_resp.json()
-                if rot_json.get("code") != 0:
+                raw_rot_code = rot_json.get("code")
+                if type(raw_rot_code) is not int or raw_rot_code != 0:
                     self.save_state(state)
-                    return state, {
-                        "refreshed": False,
-                        "reason": "refresh_api_error",
-                        "code": rot_json.get("code"),
-                        "message": rot_json.get("message", ""),
-                    }
+                    return state, sanitize_session_refresh(
+                        {
+                            "refreshed": False,
+                            "reason": "refresh_api_error",
+                            "code": raw_rot_code,
+                            "message": rot_json.get("message", ""),
+                        }
+                    )
 
                 new_cookies = dict(state.cookies)
                 for k, v in rot_resp.cookies.items():
@@ -707,4 +711,8 @@ class AuthManager:
                     "message": "Bilibili session cookie silently refreshed.",
                 }
         except Exception as exc:
-            return state, {"refreshed": False, "reason": "exception", "error": str(exc)}
+            return state, {
+                "refreshed": False,
+                "reason": "exception",
+                "error": summarize_exception(exc),
+            }

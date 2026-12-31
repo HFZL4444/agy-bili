@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from agy_bili.errors import summarize_exception
 from agy_bili.url_utils import (
     SeriesTarget,
     format_timestamp,
@@ -134,13 +135,12 @@ def _match_cues_for_query(
 async def _resolve_series_target(
     bili_client: BiliClient,
     url_or_id: str,
-    client: Any,
 ) -> SeriesTarget:
     direct = parse_series_target_sync(url_or_id)
     if direct is not None:
         return direct
 
-    resolved = await resolve_any_target(url_or_id, client=client)
+    resolved = await resolve_any_target(url_or_id)
     if resolved.series is not None:
         return resolved.series
     if resolved.video is not None:
@@ -161,9 +161,9 @@ async def fetch_series_outline(
     prefer_season: bool = True,
 ) -> dict[str, Any]:
     """Fetch complete directory of a multi-part video, UP collection (`season`), or series."""
+    st = await _resolve_series_target(bili_client, url_or_id)
     state, _ = await bili_client.auth.ensure_fresh_session()
     async with await bili_client._build_authed_client(state, timeout=20.0) as client:
-        st = await _resolve_series_target(bili_client, url_or_id, client)
 
         if st.kind == "season" and st.mid and st.season_id:
             items: list[dict[str, Any]] = []
@@ -405,7 +405,7 @@ async def search_series_transcripts(
                     "has_subtitles": False,
                     "match_count": 0,
                     "hits": [],
-                    "error": str(exc),
+                    "error": summarize_exception(exc),
                 }
 
     scanned = await asyncio.gather(*(_scan_one(it) for it in window))

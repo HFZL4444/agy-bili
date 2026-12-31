@@ -8,6 +8,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
+from agy_bili.errors import summarize_exception
 from agy_bili.url_utils import PostTarget
 
 if TYPE_CHECKING:
@@ -430,6 +431,6 @@ async def fetch_opus_post(
             result["pinned_comments"] = cmt.get("pinned") or []
             result["latest_comments"] = cmt.get("comments") or []
         except Exception as exc:
-            result["comments_warning"] = str(exc)
+            result["comments_warning"] = summarize_exception(exc)
 
     return result

@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -108,6 +109,7 @@ def install(
 
     _write_mcp_config(target_dir, chosen_py)
     _patch_sidecar_config(target_dir, chosen_py)
+    (target_dir / ".agy-bili-installed").write_text("agy-bili\n", encoding="utf-8")
     print(f"Installed agy-bili plugin to {target_dir}")
     print(f"MCP Python command: {chosen_py}")
 
@@ -149,12 +151,173 @@ def doctor(target_dir: Path) -> int:
     return proc.returncode
 
 
+def _is_reparse_link(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(getattr(st, "st_mode", 0)):
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    file_attrs = getattr(st, "st_file_attributes", 0)
+    if reparse_flag and (file_attrs & reparse_flag):
+        return True
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(callable(is_junction) and is_junction())
+
+
+def _check_path_components_no_links(target_dir: Path) -> str | None:
+    abs_target = target_dir if target_dir.is_absolute() else (Path.cwd() / target_dir)
+    parts = abs_target.parts
+    if not parts:
+        return None
+    cur = Path(parts[0])
+    if _is_reparse_link(cur):
+        return f"path component is a symlink or reparse point: {cur}"
+    for idx, part in enumerate(parts[1:], start=1):
+        cur = cur / part
+        if _is_reparse_link(cur):
+            return f"path component is a symlink or reparse point: {cur}"
+        if idx < len(parts) - 1:
+            try:
+                st = os.lstat(cur)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(getattr(st, "st_mode", stat.S_IFDIR)):
+                return f"path component is not a directory: {cur}"
+    return None
+
+
+def _has_install_marker(target_dir: Path) -> bool:
+    marker = target_dir / ".agy-bili-installed"
+    if _is_reparse_link(marker) or not marker.is_file():
+        return False
+    try:
+        return marker.read_text(encoding="utf-8").strip() == "agy-bili"
+    except ValueError:
+        return False
+
+
+def _has_installed_mcp_config(target_dir: Path) -> bool:
+    mcp_cfg = target_dir / "mcp_config.json"
+    if _is_reparse_link(mcp_cfg) or not mcp_cfg.is_file():
+        return False
+    try:
+        cfg = json.loads(mcp_cfg.read_text(encoding="utf-8"))
+    except ValueError:
+        return False
+    if not isinstance(cfg, dict):
+        return False
+    servers = cfg.get("mcpServers")
+    if not isinstance(servers, dict):
+        return False
+    entry = servers.get("agy-bili")
+    if not isinstance(entry, dict):
+        return False
+    return entry.get("args") == ["-m", "agy_bili.mcp_server"]
+
+
+def _is_source_worktree(target_dir: Path) -> bool:
+    git_entry = target_dir / ".git"
+    if _is_reparse_link(git_entry) or git_entry.exists():
+        return True
+    if (
+        (target_dir / "tests").is_dir()
+        or (target_dir / ".github").is_dir()
+        or (target_dir / "install.ps1").is_file()
+        or (target_dir / "install.sh").is_file()
+    ):
+        return True
+    has_source_layout = (
+        (target_dir / "pyproject.toml").is_file() and (target_dir / "src" / "agy_bili").is_dir()
+    )
+    if has_source_layout and not (
+        _has_install_marker(target_dir) or _has_installed_mcp_config(target_dir)
+    ):
+        return True
+    return False
+
+
+def _validate_uninstall_target(target_dir: Path) -> str | None:
+    comp_err = _check_path_components_no_links(target_dir)
+    if comp_err is not None:
+        return comp_err
+    if not target_dir.is_dir():
+        return "target is not a directory"
+
+    marker = target_dir / ".agy-bili-installed"
+    if _is_reparse_link(marker):
+        return "install marker (.agy-bili-installed) is a symlink or reparse point"
+
+    resolved = target_dir.resolve()
+    if resolved == resolved.parent:
+        return "refusing to remove filesystem root"
+
+    home_resolved = Path.home().resolve()
+    if resolved == home_resolved or resolved in home_resolved.parents:
+        return "refusing to remove user home directory or its ancestor"
+
+    cwd_resolved = Path.cwd().resolve()
+    if resolved == cwd_resolved or resolved in cwd_resolved.parents:
+        return "refusing to remove current working directory or its ancestor"
+
+    repo_resolved = REPO_ROOT.resolve()
+    if _is_source_worktree(repo_resolved) and (
+        resolved == repo_resolved or resolved in repo_resolved.parents
+    ):
+        return "refusing to remove agy-bili source repository"
+
+    if _is_source_worktree(resolved):
+        return "target appears to be a source worktree rather than an installed plugin"
+
+    manifest = target_dir / "plugin.json"
+    if _is_reparse_link(manifest) or not manifest.is_file():
+        return "missing valid agy-bili plugin.json (name == 'agy-bili')"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except ValueError:
+        return "unreadable or invalid plugin.json"
+    if not isinstance(data, dict) or data.get("name") != "agy-bili":
+        return "plugin.json does not declare name == 'agy-bili'"
+    return None
+
+
+def _is_agy_bili_plugin_dir(target_dir: Path) -> bool:
+    try:
+        return _validate_uninstall_target(target_dir) is None
+    except OSError:
+        return False
+
+
 def uninstall(target_dir: Path) -> int:
-    if target_dir.exists():
-        shutil.rmtree(target_dir)
-        print(f"Removed {target_dir}")
-    else:
+    try:
+        comp_err = _check_path_components_no_links(target_dir)
+        if comp_err is not None:
+            print(f"Refusing to remove {target_dir}: {comp_err}.", file=sys.stderr)
+            return 1
+        exists = target_dir.exists()
+    except OSError as exc:
+        print(f"Cannot inspect {target_dir}: {exc}", file=sys.stderr)
+        return 1
+    if not exists:
         print(f"Nothing to remove at {target_dir}")
+        return 0
+    try:
+        reason = _validate_uninstall_target(target_dir)
+    except OSError as exc:
+        print(f"Cannot validate {target_dir}: {exc}", file=sys.stderr)
+        return 1
+    if reason is not None:
+        print(f"Refusing to remove {target_dir}: {reason}.", file=sys.stderr)
+        return 1
+    try:
+        shutil.rmtree(target_dir)
+    except OSError as exc:
+        print(f"Failed to remove {target_dir}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Removed {target_dir}")
     return 0
 
 

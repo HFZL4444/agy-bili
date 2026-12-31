@@ -11,7 +11,13 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - compatibility with mcp 1.x
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
 
-from agy_bili.errors import classify_error
+from agy_bili.errors import (
+    classify_error,
+    format_safe_proxy_url,
+    sanitize_session_refresh,
+    sanitize_status_error_text,
+    sanitize_subtitle_note,
+)
 
 if TYPE_CHECKING:
     from agy_bili.client import BiliClient
@@ -42,8 +48,16 @@ def _compact_payload(obj: Any) -> Any:
         for k, v in obj.items():
             if k.startswith("_") or v is None:
                 continue
-            if k == "session_refresh" and isinstance(v, dict) and not v.get("refreshed") and not v.get("error"):
-                continue
+            if k == "session_refresh" and isinstance(v, dict):
+                v = sanitize_session_refresh(v)
+                if not v.get("refreshed") and not v.get("error"):
+                    continue
+            if k == "subtitle_note" and isinstance(v, str) and v:
+                v = sanitize_subtitle_note(v)
+            if k == "remote_error" and isinstance(v, str) and v:
+                v = sanitize_status_error_text(v)
+            if k == "proxy_url" and isinstance(v, str) and v:
+                v = format_safe_proxy_url(v)
             if is_single_part and k == "pages":
                 continue
             if v == "" and k not in _KEEP_EMPTY_KEYS:
@@ -260,15 +274,20 @@ async def bili_list(
 def _slim_doctor_for_mcp(doc: dict[str, Any]) -> dict[str, Any]:
     """Trim low-signal diagnostic metadata on MCP wire while keeping CLI/Sidecar full output intact."""
     out = dict(doc)
+    if isinstance(out.get("proxy_url"), str) and out["proxy_url"]:
+        out["proxy_url"] = format_safe_proxy_url(out["proxy_url"])
     if out.get("available_profiles") == ["default"]:
         out.pop("available_profiles", None)
     auth = out.get("auth")
     if isinstance(auth, dict):
-        out["auth"] = {
+        slim_auth = {
             k: v
             for k, v in auth.items()
             if k not in ("saved_at", "last_refreshed_at", "state_path")
         }
+        if isinstance(slim_auth.get("remote_error"), str) and slim_auth["remote_error"]:
+            slim_auth["remote_error"] = sanitize_status_error_text(slim_auth["remote_error"])
+        out["auth"] = slim_auth
     asr = out.get("local_asr")
     if isinstance(asr, dict):
         slim_asr: dict[str, Any] = {
