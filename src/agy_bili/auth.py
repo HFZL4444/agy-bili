@@ -287,8 +287,8 @@ class AuthManager:
         """Request a Bilibili Web QR code and save PNG + ASCII representation locally."""
         anon_cookies = await self.ensure_anon_cookies()
         req_headers = dict(DEFAULT_HEADERS)
-        req_headers["Referer"] = "https://passport.bilibili.com/login"
-        req_headers["Origin"] = "https://passport.bilibili.com"
+        req_headers["Referer"] = "https://www.bilibili.com/"
+        req_headers["Origin"] = "https://www.bilibili.com"
         if anon_cookies:
             req_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in anon_cookies.items() if v)
 
@@ -421,8 +421,8 @@ class AuthManager:
 
         anon_cookies = await self.ensure_anon_cookies()
         poll_headers = dict(DEFAULT_HEADERS)
-        poll_headers["Referer"] = "https://passport.bilibili.com/login"
-        poll_headers["Origin"] = "https://passport.bilibili.com"
+        poll_headers["Referer"] = "https://www.bilibili.com/"
+        poll_headers["Origin"] = "https://www.bilibili.com"
         if anon_cookies:
             poll_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in anon_cookies.items() if v)
 
@@ -510,6 +510,14 @@ class AuthManager:
                         pass
 
             refresh_token = str(data.get("refresh_token") or "")
+            if not refresh_token and redir_url and "?" in redir_url:
+                from urllib.parse import parse_qs, urlparse
+
+                qs = parse_qs(urlparse(redir_url).query)
+                for rk in ("refresh_token", "ac_time_value"):
+                    if qs.get(rk):
+                        refresh_token = str(qs[rk][0])
+                        break
 
             # Fetch buvid3 / buvid4 fingerprint cookies to reduce -352 risk
             try:
@@ -635,6 +643,15 @@ class AuthManager:
 
                 if not state.refresh_token:
                     self.save_state(state)
+                    if not needs_refresh:
+                        return state, {
+                            "refreshed": False,
+                            "reason": "still_fresh_no_refresh_token",
+                            "message": (
+                                "Cookie is still fresh, though no refresh_token is stored "
+                                "for future auto-refresh."
+                            ),
+                        }
                     return state, {
                         "refreshed": False,
                         "reason": "missing_refresh_token",
