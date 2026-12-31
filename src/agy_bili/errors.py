@@ -36,6 +36,8 @@ def classify_error(exc: BaseException | str) -> dict[str, Any]:
     """Convert any exception or error text into a compact structured error envelope."""
     if isinstance(exc, subprocess.TimeoutExpired):
         msg = f"Subprocess timed out after {exc.timeout}s"
+    elif isinstance(exc, subprocess.CalledProcessError):
+        msg = f"Subprocess failed (exit={exc.returncode})"
     else:
         msg = str(exc).strip() or exc.__class__.__name__
     msg = redact_sensitive_text(msg)
