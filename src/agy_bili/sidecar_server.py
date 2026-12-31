@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -158,6 +159,19 @@ class _AsyncRunner:
         self._thread.join(timeout=2.0)
 
 
+class _TrackedHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer tracking active `serve_forever` state so `close()` is deadlock- and warning-free."""
+
+    serving: bool = False
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        self.serving = True
+        try:
+            super().serve_forever(poll_interval=poll_interval)
+        finally:
+            self.serving = False
+
+
 class SidecarApp:
     """Encapsulates state, tokens, and loopback HTTP server for the Bili Sidecar."""
 
@@ -195,7 +209,18 @@ class SidecarApp:
             ).strip()
             listen_port = int(raw_port) if raw_port.isdigit() else 0
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", listen_port), self._make_handler())
+        last_bind_err: OSError | None = None
+        for attempt in range(10 if listen_port else 1):
+            try:
+                self.server = _TrackedHTTPServer(("127.0.0.1", listen_port), self._make_handler())
+                last_bind_err = None
+                break
+            except OSError as exc:
+                last_bind_err = exc
+                if attempt < 9:
+                    time.sleep(0.1)
+        if last_bind_err is not None:
+            raise last_bind_err
         self.server.daemon_threads = True
         self.port = int(self.server.server_address[1])
         self.origin = f"http://127.0.0.1:{self.port}"
@@ -447,6 +472,14 @@ class SidecarApp:
                         self._send_json(HTTPStatus.OK, {"ok": True, **res})
                         return
 
+                    if path == "/api/vault/export":
+                        fmt = str(body.get("format") or "zip").strip().lower()
+                        if fmt not in ("zip", "json", "md"):
+                            fmt = "zip"
+                        res = app.client.export_vault_archive(None, fmt=fmt)
+                        self._send_json(HTTPStatus.OK, {"ok": True, **res})
+                        return
+
                     if path == "/api/storyboard":
                         url = str(body.get("url") or "").strip()
                         mode = str(body.get("mode") or "peaks").strip().lower()
@@ -648,10 +681,11 @@ class SidecarApp:
             self.close()
 
     def close(self) -> None:
-        try:
-            self.server.shutdown()
-        except Exception:
-            pass
+        if getattr(self.server, "serving", False):
+            try:
+                self.server.shutdown()
+            except Exception:
+                pass
         try:
             self.server.server_close()
         except Exception:

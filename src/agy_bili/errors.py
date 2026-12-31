@@ -7,14 +7,38 @@ fields so they avoid blind retry loops and wasted token quotas.
 from __future__ import annotations
 
 import re
+import subprocess
 from typing import Any
 
 _HTTP_CODE_RE = re.compile(r"\b(412|429|403|404)\b")
+_COOKIE_HEADER_RE = re.compile(r"(?i)(cookie\s*:\s*)[^\r\n\"'\\]+")
+_SENSITIVE_KV_RE = re.compile(
+    r"(?i)\b(SESSDATA|bili_jct|DedeUserID|DedeUserID__ckMd5|ac_time_value|refresh_token)=([^;\s,&\"'\\]+)"
+)
+_SIGNED_QS_RE = re.compile(
+    r"(?i)([?&](?:sign|osign|auth_key|token|access_key|key)=)([^&\s\"'\\]+)"
+)
+_PROXY_AUTH_RE = re.compile(r"(?i)\b(https?://|socks5h?://|socks4a?://)([^/@\s]+)@")
+
+
+def redact_sensitive_text(text: str) -> str:
+    """Scrub cookies, tokens, signed media URL params, and proxy credentials from error text."""
+    if not text:
+        return ""
+    cleaned = _COOKIE_HEADER_RE.sub(r"\1[REDACTED]", text)
+    cleaned = _SENSITIVE_KV_RE.sub(r"\1=[REDACTED]", cleaned)
+    cleaned = _SIGNED_QS_RE.sub(r"\1[REDACTED]", cleaned)
+    cleaned = _PROXY_AUTH_RE.sub(r"\1***@", cleaned)
+    return cleaned
 
 
 def classify_error(exc: BaseException | str) -> dict[str, Any]:
     """Convert any exception or error text into a compact structured error envelope."""
-    msg = str(exc).strip() or exc.__class__.__name__
+    if isinstance(exc, subprocess.TimeoutExpired):
+        msg = f"Subprocess timed out after {exc.timeout}s"
+    else:
+        msg = str(exc).strip() or exc.__class__.__name__
+    msg = redact_sensitive_text(msg)
     low = msg.lower()
 
     code = "INTERNAL_ERROR"
@@ -46,6 +70,8 @@ def classify_error(exc: BaseException | str) -> dict[str, Any]:
         or "not logged in" in low
         or "login required" in low
         or "requires login" in low
+        or "requires qr login" in low
+        or "run bili_login" in low
         or "账号未登录" in msg
         or "sessdata" in low
     ):

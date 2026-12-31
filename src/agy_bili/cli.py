@@ -15,7 +15,7 @@ import typer
 
 from agy_bili import __version__
 from agy_bili.asr_fallback import run_asr_setup
-from agy_bili.auth import normalize_profile_name
+from agy_bili.auth import set_cli_profile_override
 from agy_bili.client import BiliClient
 from agy_bili.mcp_server import run as run_mcp
 
@@ -25,7 +25,7 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 app = typer.Typer(
     name="agy-bili",
     help="agy-bili: Transcript-first Bilibili reader CLI & Antigravity MCP plugin.",
-    add_completion=False,
+    add_completion=True,
     no_args_is_help=True,
 )
 
@@ -52,16 +52,11 @@ def main(
     ] = None,
 ) -> None:
     """agy-bili CLI entrypoint."""
-    if profile is not None:
-        try:
-            norm = normalize_profile_name(profile)
-        except ValueError as exc:
-            typer.secho(str(exc), fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=2) from exc
-        if norm:
-            os.environ["AGY_BILI_PROFILE"] = norm
-        else:
-            os.environ.pop("AGY_BILI_PROFILE", None)
+    try:
+        set_cli_profile_override(profile)
+    except ValueError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
 
 
 @app.command("login")
@@ -119,10 +114,30 @@ def status_cmd() -> None:
 
 
 @app.command("logout")
-def logout_cmd() -> None:
-    """Remove local Bilibili session credentials."""
+def logout_cmd(
+    purge_cache: Annotated[
+        bool,
+        typer.Option("--purge-cache", help="Also delete local video/media/ASR caches for this profile."),
+    ] = False,
+    purge_all: Annotated[
+        bool,
+        typer.Option("--purge-all", help="Also clear local caches AND the offline SQLite FTS5 vault.db."),
+    ] = False,
+) -> None:
+    """Remove local Bilibili session credentials (and optionally local caches/vault)."""
     client = BiliClient()
     res = client.auth.logout()
+    if purge_cache or purge_all:
+        res["cleaned_cache"] = client.cleanup_storage(force_all=True)
+        asr_removed = 0
+        if client.asr_cache_dir.is_dir():
+            for p in client.asr_cache_dir.iterdir():
+                if p.is_file():
+                    p.unlink()
+                    asr_removed += 1
+        res["removed_asr_cache_files"] = asr_removed
+    if purge_all:
+        res["cleared_vault"] = client.vault.clear()
     typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
 
 
@@ -230,11 +245,32 @@ def vault_cmd(
     limit: Annotated[int, typer.Option("--limit", "-n", help="Max results (1-20).")] = 8,
     compare: Annotated[bool, typer.Option("--compare", "-c", help="Group matching snippets across multiple videos/UPs for viewpoint comparison.")] = False,
     semantic: Annotated[bool, typer.Option("--semantic", help="Blend optional local embeddings (fastembed/Ollama) via RRF if installed.")] = False,
+    export_path: Annotated[Path | None, typer.Option("--export", help="Export portable vault + ASR cache to .zip, .json, or Markdown folder (zero credentials).")] = None,
+    import_path: Annotated[Path | None, typer.Option("--import", help="Import & merge a portable vault .zip or .json archive.")] = None,
+    fmt: Annotated[str, typer.Option("--format", "-f", help="Export format when --export is set: auto, zip, json, or md.")] = "auto",
     stats: Annotated[bool, typer.Option("--stats", help="Show local vault database stats.")] = False,
     clear: Annotated[bool, typer.Option("--clear", help="Delete all indexed records from vault.db.")] = False,
 ) -> None:
-    """Search, compare across videos, inspect, or clear the local SQLite FTS5 knowledge vault."""
+    """Search, compare across videos, export/import portable backups, inspect, or clear the local SQLite FTS5 knowledge vault."""
     client = BiliClient()
+    if export_path is not None:
+        res = client.export_vault_archive(export_path, fmt=fmt)
+        typer.secho(
+            f"Exported {res['documents']} vault docs + {res['asr_files']} ASR transcripts ({res['format']}) -> {res['path']}",
+            fg=typer.colors.GREEN,
+            err=True,
+        )
+        typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    if import_path is not None:
+        res = client.import_vault_archive(import_path)
+        typer.secho(
+            f"Imported {res['imported_documents']} docs + {res['imported_asr_files']} ASR files (total={res['total_indexed']}).",
+            fg=typer.colors.GREEN,
+            err=True,
+        )
+        typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+        return
     if clear:
         typer.echo(json.dumps(client.vault.clear(), ensure_ascii=False, indent=2))
         return

@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -38,6 +40,7 @@ _REFRESH_CHECK_INTERVAL_SEC = 12 * 3600
 _CORRESPOND_CSRF_RE = re.compile(r'<div id="1-name">([^<]+)</div>')
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 _PROXY_CREDS_RE = re.compile(r"(https?://|socks5h?://)([^/@\s]+)@", re.IGNORECASE)
+_CLI_PROFILE_OVERRIDE: str | None = None
 
 
 def normalize_profile_name(profile: str | None) -> str:
@@ -52,10 +55,24 @@ def normalize_profile_name(profile: str | None) -> str:
     return raw
 
 
+def set_cli_profile_override(profile: str | None) -> str:
+    """Set or clear the current CLI invocation's `--profile` override without leaking into `os.environ`."""
+    global _CLI_PROFILE_OVERRIDE
+    if profile is None:
+        _CLI_PROFILE_OVERRIDE = None
+        return ""
+    norm = normalize_profile_name(profile)
+    _CLI_PROFILE_OVERRIDE = norm
+    return norm
+
+
 def get_active_profile(profile: str | None = None) -> str:
-    """Return active profile name from explicit override or `AGY_BILI_PROFILE` (`''` = default)."""
-    raw = profile if profile is not None else os.environ.get("AGY_BILI_PROFILE")
-    return normalize_profile_name(raw)
+    """Return active profile name from explicit arg, CLI `--profile`, or `AGY_BILI_PROFILE` (`''` = default)."""
+    if profile is not None:
+        return normalize_profile_name(profile)
+    if _CLI_PROFILE_OVERRIDE is not None:
+        return _CLI_PROFILE_OVERRIDE
+    return normalize_profile_name(os.environ.get("AGY_BILI_PROFILE"))
 
 
 def get_base_data_dir() -> Path:
@@ -85,13 +102,56 @@ def list_profiles(base_dir: Path | None = None) -> list[str]:
     return names
 
 
+def redact_proxy_url(url: str) -> str:
+    """Redact embedded username:password credentials from a proxy URL before logging or display."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if "://" in raw:
+        scheme, _, rest = raw.partition("://")
+        authority = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        if "%40" in authority or "%3a" in authority.lower():
+            return "<invalid-proxy-url>"
+        try:
+            parsed = urlparse(raw)
+            host = parsed.hostname
+        except ValueError:
+            return "<invalid-proxy-url>"
+        if not host or not scheme:
+            return "<invalid-proxy-url>"
+    return _PROXY_CREDS_RE.sub(r"\1***@", raw)
+
+
+def _restrict_file_permissions(path: Path) -> None:
+    """Restrict credential file permissions to the current user (0600 on POSIX, user-only ACL on Windows)."""
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return
+    user = (os.environ.get("USERNAME") or "").strip()
+    if not user:
+        return
+    domain = (os.environ.get("USERDOMAIN") or "").strip()
+    principal = f"{domain}\\{user}" if domain else user
+    try:
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{principal}:(F)", "*S-1-5-18:(F)"],
+            capture_output=True,
+            timeout=5,
+        )
+    except Exception:
+        pass
+
+
 def detect_system_proxy_env() -> dict[str, str]:
     """Return active system proxy env vars with any embedded credentials redacted."""
     found: dict[str, str] = {}
     for key in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
         val = (os.environ.get(key) or "").strip()
         if val:
-            found[key] = _PROXY_CREDS_RE.sub(r"\1***@", val)
+            found[key] = redact_proxy_url(val)
     return found
 
 
@@ -246,22 +306,28 @@ class AuthManager:
             json.dumps(state.to_dict(), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        if os.name != "nt":
-            try:
-                os.chmod(self.state_path, 0o600)
-            except OSError:
-                pass
+        _restrict_file_permissions(self.state_path)
 
     def logout(self) -> dict[str, Any]:
         removed = False
-        for path in (self.state_path, self.pending_qr_path, self.qr_image_path):
+        for path in (
+            self.state_path,
+            self.pending_qr_path,
+            self.qr_image_path,
+            self.anon_fp_path,
+            self.data_dir / "wbi-cache.json",
+        ):
             if path.is_file():
                 path.unlink()
                 removed = True
         return {
             "status": "logged_out",
             "removed_local_state": removed,
-            "message": "Local Bilibili login credentials removed. Subsequent requests will run anonymously.",
+            "remote_session_revoked": False,
+            "message": (
+                "Local Bilibili login credentials removed (100% read-only: remote session is not "
+                "modified; revoke in Bilibili account settings if desired). Subsequent requests run anonymously."
+            ),
         }
 
     def build_client(

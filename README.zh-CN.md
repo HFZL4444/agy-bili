@@ -1,6 +1,6 @@
 # agy-bili
 
-**面向 Google Antigravity、Claude Code 与 Codex 的「100% 只读 · 先文稿、按需看画」B 站深度阅读插件（Python / MCP）**
+**面向Google Antigravity、Claude Code、Codex、Cursor、Windsurf与VS Code的「100%只读·先文稿、按需看画、本地第二大脑」B站深度知识插件（`v1.0`正式稳定版）**
 
 [![CI](https://github.com/HFZL4444/agy-bili/actions/workflows/ci.yml/badge.svg)](https://github.com/HFZL4444/agy-bili/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/agy-bili)](https://pypi.org/project/agy-bili/)
@@ -15,62 +15,62 @@
 
 ![agy-bili 工作流架构图](docs/architecture.svg)
 
-平时直接把 `b23.tv` 或 `bilibili.com` 链接甩给 AI Agent，往往会撞上三堵墙：未登录状态下只能试看 30 秒且评论区被折叠、开着国外节点代理频繁访问 B 站容易触发 `-352` / `-412` 限流、直接喂整条视频又极其烧多模态额度。
+平时直接把`b23.tv`或`bilibili.com`链接甩给AI Agent，往往会撞上三堵墙：未登录状态下只能试看30秒且最新评论被折叠、开着国外节点或Clash TUN频繁访问B站容易触发`-352`/`412`风控、硬塞整条长视频又瞬间烧穿多模态周额度。
 
-`agy-bili` 借鉴 `dsh-bilibili` 的「先读文稿、按需看画」思路，用纯 Python 为 **Google Antigravity**（同时兼容标准 MCP 客户端）打造了一套省流、稳健的 B 站视频阅读工作流：
+`agy-bili`采用**「先读文稿、按需看画、沉淀本地第二大脑」**架构，**100%只读零写操作**，全部能力克制在**9个核心MCP工具**内（懒加载常驻仅`~126Token`，空闲进程内存`~70MB`）。
 
-- **默认 B 站直连（防海外代理风控）**：API 与 FFmpeg 拉流默认绕过系统海外代理（`trust_env=False`），开着 Clash / VPN 用 AI 也不容易撞 B 站限流；如需改走代理，可随时通过环境变量 `AGY_BILI_PROXY=system` 或 `AGY_BILI_PROXY=http://127.0.0.1:7897` 切换。
-- **一次扫码，长期自动续期**：调用 B 站官方 Web 二维码登录，将 `SESSDATA`、`bili_jct` 与 `refresh_token`（`ac_time_value`）仅保存在本机 `~/.agy-bili/login-state.json`，每次调用自动静默检测并通过 RSA-OAEP-SHA256 `cookie/refresh` 无感续期，彻底告别 F12 抠 Cookie 和反复重登。
-- **官方AI摘要、游标分页字幕与动态/专栏直读（`bili_extract`）**：自动识别手机分享文案、`b23.tv`短链、`BV`/`av`号、多P分集（`?p=2`）、动态/Opus（`t.bilibili.com`、`bilibili.com/opus/...`）与专栏文章（`bilibili.com/read/cv...`）；视频自动附带B站官方AI摘要、章节与多语种字幕（支持`overview`/`cursor`/`at_time`/`query`），动态与专栏自动提取正文、配图与最新评论勘误。
-- **多P网课与合集播单引擎（`bili_series`）**：兼容单BV多P视频、UP主合集（`ugc_season`/`collectiondetail`）与系列播单（`seriesdetail`），支持低Token全景目录、限流并发跨P搜字幕（`Semaphore(4)`+复用本地缓存，秒定位到第几P第几秒），以及一键批量导出整套Obsidian双链笔记目录（自动生成`00_课程总目录.md`）。
-- **热评与最新评论避坑雷达（`bili_comments`）**：支持连续翻页（最高 50 条）抓取置顶评论、高赞热评（自动并发补齐热评接口省略的楼中楼回复）与**按最新时间排序的评论**，帮 AI 一眼揪出“教程已失效 / 某步有暗坑”的真实反馈。
-- **Antigravity原生可视化侧边栏（`sidecars/bili_pane/`）与本地工作台（`agy-bili ui`）**：直接在Antigravity右侧辅助栏打开`[AGY Bili](sidecar://agy-bili/bili_pane/)`，可视化扫码登录、卡片流浏览观看历史/稍后再看/收藏夹、速览官方AI摘要与最新评论避坑雷达、预览高能6宫格故事板并一键导出Obsidian笔记；纯Python标准库本地回环服务+CSRF令牌校验，零Node依赖。
-- **极致省Token视觉压缩引擎与可选离线ASR（`bili_media`）**：
-  - `mode="slides"`（PPT翻页/镜头切变去重抽帧）：通过HTTP Range-Seek采样并用感知哈希（dHash）自动滤除黑屏与重复静止帧，把无字幕PPT网课、板书或游戏配装攻略浓缩成**单张32px Patch对齐故事板**。
-  - `mode="peaks"`（弹幕高能权重拼图）：Top1/Top2高能帧自动放大占主视觉、其余帧紧凑排布，32px网格对齐+2px深色净缝，清晰看字还极致省多模态额度。
-  - `mode="storyboard"`/`frames`/`clip`/`audio`（音频支持可选`transcribe="local"`自动探测本机`faster-whisper`/`whisper-cli`离线转写，零重依赖）。
-- **零依赖本地SQLite FTS5私人知识库（`bili_list(source="vault")` / `agy-bili vault`）**：看过的视频字幕、动态、专栏与浏览过的收藏夹自动沉淀至`~/.agy-bili/vault.db`（支持中文二字组BM25检索），二轮复习毫秒级只捞TopK命中原句，彻底告别重复拉取与整章回灌（可用`AGY_BILI_VAULT=0`关闭或侧边栏一键清空）。
-- **UP主空间雷达、番剧优雅只读与安全门禁**：支持直贴`space.bilibili.com/<mid>`看投稿/合集/动态，支持`bangumi/play/ep|ss`只读看公开简介与风评（绝不绕过DRM/付费）；外部文本统一标注`untrusted_content: true`防Prompt注入，FFmpeg拉流强校验CDN白名单，常驻9个MCP工具总Schema描述由`scripts/guard_publish.py`死守≤2.8KB。
-- **只读站内搜索、免复制链接看历史、稍后再看与笔记导出（`bili_search`、`bili_list`、`agy-bili note`）**：
-  - 支持直接让 AI 搜 B 站视频（按综合/最新/播放量/收藏排序）并串联字幕与最新评论避坑。
-  - 支持读取本人**最近观看历史（`history`）**（看完视频连链接都不用复制，直接说“总结我刚才看的视频”）、**稍后再看（`toview`）**、**收藏夹（`fav`）**与指定 **UP 主近期投稿（`user`）**。
-  - CLI 支持 `agy-bili note <链接> -o note.md` 一键导出带 YAML 头信息、B 站官方 AI 摘要、章节导航、完整时间轴文稿与精选评论的 Obsidian / Notion 笔记。
-- **「第二大脑」跨视频对照、勘误避坑雷达2.0与只读动态/榜单流（`v0.9.0`）**：
-  - 零新增MCP工具直接扩展`bili_list`：`source="feed"`（已关注UP主最新视频动态流）、`source="popular"`（全站综合热门）与`source="rank"`（全站及知识/科技/游戏等分区榜），并零额外请求采集视频原生`tags`写入本地知识库。
-  - `vault.db`升级长句防零召回松弛BM25检索（严格AND→加权OR兜底）、可选本地语义向量RRF钩子，以及跨视频观点对照矩阵（`bili_list(source="vault", sort="compare", query=...)` / `agy-bili vault --compare`），自动按UP主与`?t=`时间戳聚合同主题视频片段。
-  - 评论区升级「勘误避坑雷达2.0」：自动提取`勘误纠错`、`失效避坑`、`课代表总结`与时间轴锚点，在`bili_comments`、侧边栏和Obsidian导出笔记中醒目呈现；侧边栏「知识库看板」支持按类型筛选并多选2~5条已读视频一键复制跨视频对比提问词。
-- **零门槛本地ASR闭环、听觉×视觉时间轴合流、多账号隔离与Doctor 2.0（`v0.8.0`）**：
-  - 新增硬件自适应离线转写向导`agy-bili setup-asr`（纯标准库探测NVIDIA CUDA/Apple Silicon/CPU，主包零强制重依赖，兼容`faster-whisper`、`whisper.cpp`与OpenAI`whisper`），转写稿永久落盘`~/.agy-bili/asr_cache/`并自动接管后续`bili_extract`/搜索/笔记，实现“一次转写、终身免算力”毫秒直出。
-  - `mode="slides"`与Obsidian图文笔记支持PPT翻页×口述原话时间轴精准合流；DASH音频默认`-c:a copy`零重编码直拷提速3–5倍，并新增32k 16kHz单声道`mode="podcast"`纯音频省流模式。
-  - 新增多账号只读档案隔离（`--profile <name>` / `AGY_BILI_PROFILE`）、`bili_doctor` WBI+扫码双通道与Clash TUN/海外出口自检，并修复B站人工上传`zh`字幕严格优先于`ai-zh`空耳字幕。
-- **图文一体学习包、连载增量追更、Anki闪卡与只读收藏夹导出（`v0.7.0`）**：
-  - 导出单视频或整套多P/合集笔记时，可选`--with-slides`自动内嵌去重PPT板书拼图、`--with-peaks`标记🔥高能弹幕考点、`--anki-csv`生成UTF-8-SIG标准Anki复习闪卡CSV。
-  - 连载课程导出目录自动维护`manifest.json`，UP主更新新分P后再次导出自动跳过已同步集数、只增量补拉新增分P并刷新`00_课程总目录.md`。
-  - 支持`agy-bili export-fav <收藏夹ID或链接> --format md|csv|json`一键将B站收藏夹导出为Obsidian索引表、CSV或JSON。
-- **统一结构化错误信封与全自动额度/内存/速度门禁**：
-  - 全部9个MCP工具统一输出`{"ok":false,"error_code":...,"retryable":bool,"error":...,"repair_hint":...}`，减少大模型异常重试浪费Token。
-  - 每次本地改版与CI均执行`python scripts/release_check.py`，硬性把关Token载荷、进程RSS、峰值堆内存与缓存/检索速度。
-- **零门槛自动引导与 100% 只读安全**：自带自动引导启动器（`scripts/run_mcp.py`），即使通过 `git clone` 或 AGY Market 直接从 GitHub 链接安装也能首次启动自动建好隔离 `.venv`；绝不包含点赞、投币、评论等写操作，常驻路由规则 `rules/AGENTS.md` 不足 500 字节。
+---
 
-### 实机 3×2 时间戳拼图抽帧效果预览（`bili_media(mode="storyboard", count=6)`）
+## `v1.0`正式版核心能力全景
 
-![6 宫格时间戳拼图实测效果](docs/storyboard-demo.jpg)
+- **全内容自动分流与极致省流文稿引擎（`bili_extract`、`bili_series`）**：
+  - 自动识别手机分享口令、`b23.tv`短链、`BV`/`av`号、多P网课（`?p=N`）、UP主合集（`ugc_season`）、动态/Opus（`t.bilibili.com`、`bilibili.com/opus/...`）、专栏文章（`cv...`）、UP主主页（`space.bilibili.com/<mid>`）与番剧公开简介风评（`bangumi/play/ep|ss`）。
+  - 提取官方WBI签名AI摘要、章节、原生`tags`与游标分页字幕（`overview`/`cursor`/`at_time`/`query`）；人工上传`zh`字幕严格优先于`ai-zh`机器字幕，长视频连续翻页自动裁剪**89%**重复元数据，≥30分钟长课自动引导先读大纲。
+  - 多P与合集支持`Semaphore(4)`限流并发跨集搜字幕，几秒内从40小时网课中精准定位到第几集第几分钟。
+- **32px对齐去重拼图、听觉×视觉合流与零云端本地ASR（`bili_media`）**：
+  - `mode="slides"`：HTTP Range-Seek跳帧采样+感知哈希（dHash）滤除黑屏与重复静止帧，合成**单张32px网格对齐高清PPT/板书拼图**，并自动附带与翻页区间精准对齐的口述原话锚点（`slide_anchors`）。
+  - `mode="peaks"`：按弹幕密度与学习热词加权排布Top1/Top2主视觉拼图。
+  - `mode="audio"`/`mode="podcast"`：DASH音轨默认`-c:a copy`零重编码直拷（二次复用`3.99ms`零网络请求），`podcast`模式提供`32k 16kHz`单声道纯语音省流提取（体积腰斩50%）。
+  - 零门槛离线语音转写（`agy-bili setup-asr`、`transcribe="local"`）：纯标准库探测NVIDIA CUDA/Apple Silicon/CPU，主包零强制重依赖，兼容`faster-whisper`、`whisper.cpp`（自动转16kHz WAV防踩坑）与`whisper`，转写稿永久落盘`~/.agy-bili/asr_cache/`（二次命中`<1ms`，一次转写终身免算力）。
+- **本地SQLite FTS5「第二大脑」与无凭证跨机迁移（`bili_list(source="vault")`、`agy-bili vault`）**：
+  - 看过的字幕、标签、动态、专栏与收藏夹自动入库`~/.agy-bili/vault.db`，支持长句防零召回松弛BM25检索（严格AND→加权OR兜底）与可选本地向量RRF混合检索（`fastembed`/Ollama）。
+  - 支持跨视频观点对照（`sort="compare"` / `agy-bili vault --compare`），自动按UP主与`?t=`时间戳聚合同主题多条视频。
+  - 支持`agy-bili vault --export / --import`一键打包或恢复`.zip`/`.json`/Obsidian静态Markdown知识库归档（严格剔除一切Cookie与凭证并拦截ZipSlip，放心存云盘换电脑）。
+- **评论区「勘误避坑雷达2.0」与图文学习包闭环（`bili_comments`、`agy-bili note`）**：
+  - 连续抓取置顶、热评（自动补齐楼中楼）与最新评论，`<1ms`自动识别**勘误纠错**、**失效避坑**、**课代表总结**与**时间轴锚点**。
+  - 支持一键导出内嵌PPT拼图、听觉×视觉时间轴对照、社区勘误卡、`00_课程总目录.md`双链、连载`manifest.json`增量追更与UTF-8-SIG标准Anki复习闪卡CSV，以及`agy-bili export-fav`只读收藏夹导出。
+- **浅/深色自适应侧边栏、只读动态榜单流、多账号隔离与Doctor 2.0**：
+  - 原生右侧边栏`[AGY Bili](sidecar://agy-bili/bili_pane/)`（及`agy-bili ui`）支持系统浅/深色自适应与手动亮暗切换、扫码登录、关注动态流（`feed`）/全站热门（`popular`）/分区榜（`rank`）、知识库多选跨视频对比提问、一键备份与系统原生剪贴板直写。
+  - 支持一次扫码RSA-OAEP无感自动续期、默认绕过海外代理直连B站、`--profile` / `AGY_BILI_PROFILE`多账号只读隔离、WBI+扫码双通道Clash TUN诊断（`bili_doctor`）、统一结构化错误信封与`untrusted_content: true`防提示词注入隔离。
 
-## 快速安装（Google Antigravity）
+### 实机3×2时间戳拼图效果预览（`bili_media(mode="storyboard", count=6)`）
 
-环境要求：**Python 3.10+**（如需使用抽帧/音频/片段提取，需本机 `PATH` 中有 `ffmpeg`）。
+![6宫格时间戳拼图实测效果](docs/storyboard-demo.jpg)
 
-**Windows（PowerShell 一行安装）：**
+---
+
+## 快速安装
+
+环境要求：**Python 3.10+**（如需抽帧/音频/片段提取，需`PATH`中有`ffmpeg`）。
+
+### 1.Google Antigravity（一行命令直装，无需提前装Git）
+
+> **关于插件市场的说明**：Antigravity自带的`Plugins → Marketplace`是Google官方合作商店，不收录个人开源插件；请直接使用下方一行命令10秒直装（即使没装Git也会自动下载官方ZIP包安装），或在第三方社区插件市场**AGY Market**中搜索`agy-bili`安装。
+
+**Windows（PowerShell）：**
 ```powershell
 irm https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.ps1 | iex
 ```
 
-**macOS / Linux（一行安装）：**
+**macOS / Linux：**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.sh | sh
 ```
 
-**全主流AI客户端一键接入（Claude Code / Codex / Cursor / Windsurf）：**
+装好后在Antigravity右侧边栏打开**AGY Bili**扫码登录一次（或运行`~/.gemini/config/plugins/agy-bili/.venv/Scripts/agy-bili login`，macOS/Linux为`.../bin/agy-bili login`），之后直接把B站链接甩进对话框即可开聊。
+
+### 2.Claude Code / Codex / Cursor / Windsurf / VS Code MCP
+
 ```bash
 # Claude Code
 claude mcp add agy-bili -- uvx --from agy-bili agy-bili-mcp
@@ -78,14 +78,12 @@ claude mcp add agy-bili -- uvx --from agy-bili agy-bili-mcp
 # OpenAI Codex CLI
 codex mcp add agy-bili -- uvx --from agy-bili agy-bili-mcp
 
-# PyPI安装与CLI学习包导出
+# PyPI独立安装与本地可视化工作台
 pip install -U agy-bili
-agy-bili note <课程链接> --all-parts --with-slides --with-peaks --anki-csv
-agy-bili export-fav <收藏夹ID或链接> --format md
 agy-bili ui
 ```
 
-Cursor/Windsurf通用`mcp.json`配置：
+**Cursor / Windsurf（`mcp.json`）及VS Code（`.vscode/mcp.json`将顶层键改为`"servers"`）：**
 ```json
 {
   "mcpServers": {
@@ -97,46 +95,53 @@ Cursor/Windsurf通用`mcp.json`配置：
 }
 ```
 
-**或者手动克隆安装：**
-```bash
-git clone https://github.com/HFZL4444/agy-bili.git
-cd agy-bili
-python scripts/install.py install
-```
-
-随后在终端完成一次性扫码登录（或在 Antigravity 对话中让 Agent 调用 `bili_login(action="start")`）：
+### 3.CLI学习包与第二大脑常用命令速查
 
 ```bash
-# Windows
-~/.gemini/config/plugins/agy-bili/.venv/Scripts/agy-bili login
+# 批量增量导出图文Obsidian课程包 + PPT×口述对齐 + 弹幕高能 + Anki闪卡CSV
+agy-bili note <课程或合集链接> --all-parts --with-slides --with-peaks --anki-csv
 
-# macOS / Linux
-~/.gemini/config/plugins/agy-bili/.venv/bin/agy-bili login
+# 只读导出B站收藏夹（md | csv | json）
+agy-bili export-fav <收藏夹ID或链接> --format md
+
+# 本机离线语音转写硬件探测与可选安装（零云端费用）
+agy-bili setup-asr
+
+# 第二大脑跨视频观点对照 & 零凭证跨机备份/恢复
+agy-bili vault "行政行为无效与撤销" --compare
+agy-bili vault --export ./my-bili-vault.zip
+agy-bili vault --import ./my-bili-vault.zip
+
+# 多账号只读档案隔离 & 开启终端Tab自动补全
+agy-bili --profile study doctor
+agy-bili --install-completion
 ```
 
-用手机 B 站 App 扫一下码并确认登录，之后即可在聊天中直接把 B 站链接发给 Antigravity。
+---
 
-## 核心 MCP 工具一览
+## `v1.0`稳定冻结MCP工具契约（共9个）
 
 | 工具名 | 作用 |
 | :--- | :--- |
-| `bili_login` | `start`（生成本地二维码）、`poll`（完成登录）、`status`、`refresh`、`logout` |
-| `bili_extract` | 提取视频元数据、章节与有界字幕（`overview`/`cursor`/`at_time`/`query`），自动分流解析动态/Opus与专栏（`cv`） |
-| `bili_series` | 多P/合集/播单全景目录、限流并发跨P搜字幕，以及整套课程批量导出Obsidian双链笔记 |
-| `bili_comments` | 抓取视频、动态/Opus与专栏的置顶、`hot`（热评）或`latest`（最新评论）及高赞楼中楼 |
-| `bili_danmaku` | 均匀采样带时间戳的弹幕时间轴 |
-| `bili_media` | 按需调用FFmpeg提取弹幕高能拼图（`peaks`）、均匀时间戳拼图（`storyboard`）、关键帧（JPG）、轻量音频（`.m4a`）或短视频片段（`.mp4`） |
-| `bili_search` | WBI 签名站内视频搜索（支持综合 / 最新 / 播放 / 收藏排序） |
-| `bili_list` | 只读拉取观看历史（`history`）、稍后再看（`toview`）、收藏夹（`fav`）与 UP 主投稿（`user`） |
-| `bili_doctor` | 检查本地登录态、WBI 签名连通性、FFmpeg 与缓存状态 |
+| `bili_login` | 本地扫码登录生命周期（`start`、`poll`、`status`、`refresh`、`logout`） |
+| `bili_extract` | 视频元数据、官方AI摘要、章节、原生`tags`与分页字幕（`overview`/`cursor`/`at_time`/`query`/`lang`），自动分流动态Opus、专栏`cv`、UP主页与番剧 |
+| `bili_series` | 多P/合集全景目录（`outline`）、限流并发跨P搜字幕（`search`）与增量图文/Anki笔记导出（`export_notes`） |
+| `bili_comments` | 置顶、高赞`hot`与最新`latest`评论+楼中楼+自动「勘误/避坑/课代表」高信噪比`radar` |
+| `bili_danmaku` | 均匀采样带时间戳的弹幕流 |
+| `bili_media` | 32px对齐去重PPT拼图`slides`（含口述锚点）、高能加权拼图`peaks`、`storyboard`、`frames`、零重编码`audio`、32k省流`podcast`、`clip`与本地离线转写`transcribe="local"` |
+| `bili_search` | WBI签名站内视频搜索（支持综合/最新/播放/弹幕/收藏排序） |
+| `bili_list` | 只读观看历史`history`、稍后再看`toview`、收藏夹`fav`、UP投稿`user`、关注动态`feed`、全站热门`popular`、分区榜`rank`及本地知识库`vault`（支持`sort="compare"`/`"semantic"`） |
+| `bili_doctor` | WBI+扫码双通道连通性、Clash TUN/海外代理分流诊断、账号档案、FFmpeg、知识库与离线ASR硬件体检 |
 
-## 隐私与合规声明
+---
 
-- 所有登录凭证仅存储于你个人电脑的 `~/.agy-bili/login-state.json`，请勿上传至公开仓库或贴进聊天截图。
-- 本工具仅读取 B 站公开视频接口及你本人授权登录态下正常可见的字幕与评论，不涉及任何 DRM 破解、付费内容绕过或反爬验证码绕过，仅供个人学习与效率辅助使用。
+## 隐私、安全与开源共治
 
-## 参与贡献与开源许可
+- **100%只读与纯本机隐私**：登录凭证仅保存在本机`~/.agy-bili/login-state.json`（自动收紧当前用户读写权限），认证Cookie严格锁定`.bilibili.com`作用域（绝不传入FFmpeg命令行、短链跳转或站外域名），MCP导笔记目录受限于`~/.agy-bili/notes`（可通过`AGY_BILI_EXPORT_ROOTS`扩展白名单），跨机知识库备份包严格剔除一切Cookie与凭证文件；绝不包含任何写操作，绝不绕过DRM、付费墙或验证码（低核机型可通过`AGY_BILI_FFMPEG_CONCURRENCY=1..8`调节抽帧并发）。详见[SECURITY.md](SECURITY.md)与[CHANGELOG.md](CHANGELOG.md)。
+- **全自动额度/内存/延迟门禁**：每次改版与CI均强制通过`python scripts/release_check.py`。欢迎阅读[CONTRIBUTING.md](CONTRIBUTING.md)参与共建。
 
-欢迎阅读[CONTRIBUTING.md](CONTRIBUTING.md)提交Issue或PR，本地验证直接运行`python scripts/release_check.py`。
+[![agy-bili MCP server](https://glama.ai/mcp/servers/HFZL4444/agy-bili/badges/card.svg)](https://glama.ai/mcp/servers/HFZL4444/agy-bili)
 
-本项目基于[MIT License](LICENSE)开源发布。
+## 开源许可
+
+基于[MIT License](LICENSE)免费开源发布。

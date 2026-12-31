@@ -4,12 +4,26 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agy-bili"
-version = "0.9.0"
-description = "100% read-only, ultra-low-token Bilibili plugin & MCP server: slide/peak patch-aligned storyboards, local SQLite FTS5 knowledge vault, multi-part search, dynamic/Opus/space/bangumi reader, and Sidebar UI."
+version = "1.0.0"
+description = "100% read-only, ultra-low-token Bilibili plugin & MCP server: slide/peak patch-aligned storyboards, local SQLite FTS5 second-brain vault, offline ASR closed loop, multi-part search, errata radar, and adaptive Sidebar UI."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Education",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 keywords = [
     "antigravity",
     "bilibili",

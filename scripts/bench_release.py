@@ -46,6 +46,7 @@ BUDGETS: dict[str, float] = {
     "transcript_slice_ms": 30.0,
     "vault_search_ms": 120.0,
     "vault_compare_ms": 60.0,
+    "vault_archive_roundtrip_ms": 350.0,
     "errata_radar_ms": 15.0,
     "slides_grid_ms": 1500.0,
     "cursor_followup_ratio": 0.30,  # cursor>0 metadata / cursor==0 metadata
@@ -312,6 +313,16 @@ async def _bench_video_vault_and_wire() -> dict[str, Any]:
         if len(radar_hits) < 2:
             raise RuntimeError(f"Expected >=2 errata radar hits, got {len(radar_hits)}")
 
+        # 3c. Measure v1.0 portable vault ZIP export + clean import roundtrip
+        dst_cli = BiliClient(data_dir=tmp / "restored_node")
+        tzip0 = time.perf_counter()
+        zip_path = tmp / "portable_backup.zip"
+        exp_info = cli.export_vault_archive(zip_path, fmt="zip")
+        imp_info = dst_cli.import_vault_archive(Path(exp_info["path"]))
+        vault_archive_roundtrip_ms = (time.perf_counter() - tzip0) * 1000.0
+        if imp_info["imported_documents"] < 1 or imp_info["imported_asr_files"] < 1:
+            raise RuntimeError(f"Unexpected vault roundtrip counts: {imp_info!r}")
+
         # 4. Measure peak Python heap memory separately via tracemalloc
         tracemalloc.start()
         await cli.extract_video("BV1Bench0001", cursor=0, max_chars=4500)
@@ -347,6 +358,7 @@ async def _bench_video_vault_and_wire() -> dict[str, Any]:
         "vault_index_ms": round(vault_index_ms, 2),
         "vault_search_ms": round(vault_search_ms, 2),
         "vault_compare_ms": round(vault_compare_ms, 2),
+        "vault_archive_roundtrip_ms": round(vault_archive_roundtrip_ms, 2),
         "errata_radar_ms": round(errata_radar_ms, 2),
         "video_vault_peak_mb": round(peak_bytes / (1024 * 1024), 2),
         "wire_p0_bytes": wire_p0_bytes,
@@ -534,6 +546,7 @@ def main() -> int:
     print(f"  2000-cue query slice : {metrics['transcript_slice_ms']} ms (budget <= {BUDGETS['transcript_slice_ms']} ms)")
     print(f"  Vault FTS5 index     : {metrics['vault_index_ms']} ms | CJK+EN search: {metrics['vault_search_ms']} ms (budget <= {BUDGETS['vault_search_ms']} ms)")
     print(f"  Vault cross-compare  : {metrics['vault_compare_ms']} ms (budget <= {BUDGETS['vault_compare_ms']} ms) | Errata radar: {metrics['errata_radar_ms']} ms")
+    print(f"  Vault ZIP roundtrip  : {metrics['vault_archive_roundtrip_ms']} ms (budget <= {BUDGETS['vault_archive_roundtrip_ms']} ms)")
     print(f"  12-frame slides grid : {metrics['slides_grid_ms']} ms -> {metrics['slides_dims']} ({metrics['slides_jpg_kb']} KB, aligned={metrics['slides_patch_aligned']})")
 
     if args.live:

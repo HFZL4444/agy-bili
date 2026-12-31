@@ -116,10 +116,15 @@ def install(
         chosen_py = _venv_python(venv_dir)
         print("Installing agy-bili dependencies into plugin venv ...")
         subprocess.run(
-            [str(chosen_py), "-m", "pip", "install", "-q", str(target_dir)],
+            [str(chosen_py), "-m", "pip", "install", "--prefer-binary", "--disable-pip-version-check", "-q", str(target_dir)],
             env=_pip_env(),
             check=True,
         )
+        try:
+            pver = json.loads((target_dir / "plugin.json").read_text(encoding="utf-8")).get("version", "unknown")
+            (venv_dir / ".agy_bili_ready").write_text(f"{pver}\n", encoding="utf-8")
+        except Exception:
+            pass
 
     _write_mcp_config(target_dir, chosen_py)
     _patch_sidecar_config(target_dir, chosen_py)
@@ -165,11 +170,31 @@ def doctor(target_dir: Path) -> int:
 
 
 def uninstall(target_dir: Path) -> int:
-    if target_dir.exists():
-        shutil.rmtree(target_dir)
-        print(f"Removed {target_dir}")
-    else:
+    if not target_dir.exists() and not target_dir.is_symlink():
         print(f"Nothing to remove at {target_dir}")
+        return 0
+    if target_dir.is_symlink():
+        print(f"Refusing to delete symlink path: {target_dir}", file=sys.stderr)
+        return 1
+    resolved = target_dir.resolve()
+    home = Path.home().resolve()
+    cwd = Path.cwd().resolve()
+    if resolved == resolved.parent or resolved == home or cwd == resolved or cwd.is_relative_to(resolved):
+        print(f"Refusing to delete protected directory: {resolved}", file=sys.stderr)
+        return 1
+    manifest = resolved / "plugin.json"
+    try:
+        meta = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else {}
+    except Exception:
+        meta = {}
+    if meta.get("name") != "agy-bili":
+        print(
+            f"Refusing to delete {resolved}: missing valid agy-bili plugin.json manifest.",
+            file=sys.stderr,
+        )
+        return 1
+    shutil.rmtree(resolved)
+    print(f"Removed {resolved}")
     return 0
 
 

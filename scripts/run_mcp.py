@@ -4,25 +4,30 @@
 Allows cloning or installing agy-bili directly from GitHub / AGY Market without
 manually pre-installing Python dependencies: runs directly when the active Python
 already has the runtime dependencies, or creates/repairs a local `.venv` inside the
-plugin directory (logging only to stderr so MCP stdout stays pure JSON-RPC).
+plugin directory under a cross-process lock (logging only to stderr so MCP stdout
+stays pure JSON-RPC).
 """
 
 from __future__ import annotations
 
 import importlib.util
-import os
 import subprocess
 import sys
 from pathlib import Path
 
-PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = Path(__file__).resolve().parent
+PLUGIN_ROOT = SCRIPTS_DIR.parent
 SRC_DIR = PLUGIN_ROOT / "src"
 
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
-def _venv_python(venv_dir: Path) -> Path:
-    if os.name == "nt":
-        return venv_dir / "Scripts" / "python.exe"
-    return venv_dir / "bin" / "python"
+from _venv_bootstrap import (  # noqa: E402
+    bootstrap_or_repair_venv,
+    child_env,
+    is_venv_ready_fast,
+    venv_python,
+)
 
 
 def _ensure_src_on_path() -> None:
@@ -40,45 +45,6 @@ def _has_runtime() -> bool:
     )
 
 
-def _child_env() -> dict[str, str]:
-    env = dict(os.environ)
-    if SRC_DIR.is_dir():
-        existing = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{SRC_DIR}{os.pathsep}{existing}" if existing else str(SRC_DIR)
-    return env
-
-
-def _venv_has_deps(py_exe: Path) -> bool:
-    proc = subprocess.run(
-        [str(py_exe), "-c", "import mcp, httpx, agy_bili.mcp_server"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        env=_child_env(),
-    )
-    return proc.returncode == 0
-
-
-def _bootstrap_or_repair_venv(venv_dir: Path) -> Path:
-    py_exe = _venv_python(venv_dir)
-    if not py_exe.is_file():
-        print(f"[agy-bili] First run: creating local venv at {venv_dir}...", file=sys.stderr, flush=True)
-        subprocess.run(
-            [sys.executable, "-m", "venv", str(venv_dir)],
-            check=True,
-            stdout=sys.stderr,
-            stderr=sys.stderr,
-        )
-    if not _venv_has_deps(py_exe):
-        print("[agy-bili] Installing dependencies into plugin venv...", file=sys.stderr, flush=True)
-        subprocess.run(
-            [str(py_exe), "-m", "pip", "install", "-q", str(PLUGIN_ROOT)],
-            check=True,
-            stdout=sys.stderr,
-            stderr=sys.stderr,
-        )
-    return py_exe
-
-
 def main() -> int:
     # 1. If dependencies are already importable in the active interpreter, run directly
     if _has_runtime():
@@ -87,14 +53,18 @@ def main() -> int:
         run()
         return 0
 
-    # 2. Otherwise use or auto-bootstrap/repair the plugin-local .venv
-    if sys.version_info < (3, 10):  # noqa: UP036
-        print("[agy-bili] Error: Python 3.10+ is required.", file=sys.stderr, flush=True)
-        return 1
-
+    # 2. Otherwise use or auto-bootstrap/repair the plugin-local .venv under a cross-process lock
+    #    (pick_venv_base_python automatically resolves a stable 64-bit Python 3.10+ if available)
     venv_dir = PLUGIN_ROOT / ".venv"
-    bootstrapped_py = _bootstrap_or_repair_venv(venv_dir)
-    return subprocess.call([str(bootstrapped_py), "-m", "agy_bili.mcp_server"], env=_child_env())
+    if is_venv_ready_fast(venv_dir, PLUGIN_ROOT):
+        bootstrapped_py = venv_python(venv_dir)
+    else:
+        bootstrapped_py = bootstrap_or_repair_venv(
+            PLUGIN_ROOT,
+            SRC_DIR,
+            on_status=lambda _stage, msg: print(f"[agy-bili] {msg}", file=sys.stderr, flush=True),
+        )
+    return subprocess.call([str(bootstrapped_py), "-m", "agy_bili.mcp_server"], env=child_env(SRC_DIR))
 
 
 if __name__ == "__main__":

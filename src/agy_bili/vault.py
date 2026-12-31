@@ -27,8 +27,12 @@ from typing import Any
 
 from agy_bili.url_utils import format_timestamp, parse_timestamp
 
-_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+")
+_SAFE_ASR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json$")
+_SAFE_SLUG_RE = re.compile(r"[^\w\u4e00-\u9fff-]+")
+_FORBIDDEN_ARCHIVE_NAMES = frozenset(
+    {"login-state.json", "pending-qr.json", "anon-fp.json", "wbi-cache.json", ".env"}
+)
 _STOP_CJK = frozenset(
     {
         "的",
@@ -67,12 +71,12 @@ def _build_search_tokens(text: str) -> str:
     tokens: list[str] = []
     for match in _WORD_RE.finditer(text):
         tok = match.group(0)
-        if _CJK_RE.fullmatch(tok):
-            if len(tok) == 1:
+        if "\u4e00" <= tok[0] <= "\u9fff":
+            n = len(tok)
+            if n == 1:
                 tokens.append(tok)
             else:
-                for i in range(len(tok) - 1):
-                    tokens.append(tok[i : i + 2])
+                tokens.extend(tok[i : i + 2] for i in range(n - 1))
         else:
             tokens.append(tok.lower())
     return " ".join(tokens)
@@ -265,12 +269,16 @@ class KnowledgeVault:
     def __init__(self, data_dir: Path) -> None:
         self.db_path = data_dir / "vault.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_db()
+        self._initialized = False
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, *, _skip_init: bool = False) -> Iterator[sqlite3.Connection]:
+        if not _skip_init and not self._initialized:
+            self._init_db()
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA temp_store=MEMORY")
         try:
             with conn:
                 yield conn
@@ -278,9 +286,8 @@ class KnowledgeVault:
             conn.close()
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with self._connect(_skip_init=True) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS documents (
@@ -315,6 +322,7 @@ class KnowledgeVault:
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(documents)").fetchall()}
             if "tags" not in cols:
                 conn.execute("ALTER TABLE documents ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+        self._initialized = True
 
     def upsert_document(
         self,
@@ -807,3 +815,348 @@ class KnowledgeVault:
             conn.execute("DELETE FROM documents_fts")
             conn.execute("DELETE FROM doc_vectors")
         return {"cleared": True, "removed_documents": before}
+
+    def export_archive(
+        self,
+        dest: Path,
+        *,
+        fmt: str = "auto",
+        asr_cache_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        """Export vault documents, vectors, and permanent ASR transcripts (strictly zero credentials)."""
+        import datetime
+        import zipfile
+
+        norm_fmt = (fmt or "auto").strip().lower()
+        if norm_fmt == "auto":
+            suf = dest.suffix.lower()
+            if suf == ".zip":
+                norm_fmt = "zip"
+            elif suf == ".json":
+                norm_fmt = "json"
+            else:
+                norm_fmt = "md" if not suf else "zip"
+        if norm_fmt not in ("zip", "json", "md"):
+            raise ValueError(f"Unsupported vault export format: {fmt!r}. Use 'zip', 'json', or 'md'.")
+
+        with self._connect() as conn:
+            doc_rows = conn.execute(
+                "SELECT doc_id, kind, title, author, url, pubdate, duration, tags, body_text, updated_at "
+                "FROM documents ORDER BY updated_at DESC"
+            ).fetchall()
+            vec_rows = conn.execute(
+                "SELECT doc_id, model, dim, vec_json, updated_at FROM doc_vectors ORDER BY updated_at DESC"
+            ).fetchall()
+
+        docs = [dict(r) for r in doc_rows]
+        vecs = [dict(r) for r in vec_rows]
+        asr_map: dict[str, dict[str, Any]] = {}
+        if asr_cache_dir and asr_cache_dir.is_dir():
+            for p in sorted(asr_cache_dir.glob("*.json")):
+                if p.name in _FORBIDDEN_ARCHIVE_NAMES or not _SAFE_ASR_NAME_RE.match(p.name):
+                    continue
+                try:
+                    payload = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(payload, dict) and isinstance(payload.get("cues"), list):
+                        asr_map[p.name] = payload
+                except Exception:
+                    continue
+
+        exported_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        manifest = {
+            "schema": "agy-bili-vault-v1",
+            "exported_at": exported_at,
+            "credentials_included": False,
+            "document_count": len(docs),
+            "vector_count": len(vecs),
+            "asr_cache_count": len(asr_map),
+        }
+
+        if norm_fmt == "md":
+            out_dir = dest.with_suffix("") if dest.suffix.lower() in (".md", ".zip", ".json") else dest
+            out_dir.mkdir(parents=True, exist_ok=True)
+            index_lines = [
+                "---",
+                'title: "AGY Bili 本地第二大脑知识库归档"',
+                f"exported_at: {exported_at}",
+                f"documents: {len(docs)}",
+                f"asr_transcripts: {len(asr_map)}",
+                "---",
+                "",
+                "# AGY Bili 第二大脑知识库总索引",
+                "",
+                f"- **导出时间**：{exported_at} · **收录总数**：{len(docs)}篇 · **永久ASR转写稿**：{len(asr_map)}条（零登录凭证，安全可同步）",
+                "",
+                "| 序号 | 类型 | 标题 | UP主/作者 | 时长 | 笔记链接 |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- |",
+            ]
+            total_bytes = 0
+            for idx, d in enumerate(docs, start=1):
+                slug = _SAFE_SLUG_RE.sub("_", str(d["title"] or d["doc_id"])).strip("_")[:42] or f"doc_{idx}"
+                fname = f"{idx:03d}_{slug}.md"
+                t_esc = str(d["title"] or "").replace('"', "'")
+                tags_list = self._split_tags(d.get("tags"))
+                note_lines = [
+                    "---",
+                    f'title: "{t_esc}"',
+                    f"doc_id: {d['doc_id']}",
+                    f"kind: {d['kind']}",
+                    f'author: "{str(d["author"] or "").replace(chr(34), chr(39))}"',
+                    f"pubdate: {d['pubdate']}",
+                    f"duration: {d['duration']}",
+                    f"url: {d['url']}",
+                    f"tags: [{', '.join(tags_list)}]",
+                    "---",
+                    "",
+                    f"# {d['title']}",
+                    "",
+                    f"- **来源类型**：`{d['kind']}` · **作者**：{d['author'] or '未知'} · **时长**：{d['duration'] or '-'}",
+                    f"- **原链接**：{d['url']}",
+                    "",
+                    "## 索引正文与时间轴",
+                    "",
+                    str(d.get("body_text") or "（无正文）"),
+                    "",
+                ]
+                f_path = out_dir / fname
+                f_path.write_text("\n".join(note_lines), encoding="utf-8")
+                total_bytes += f_path.stat().st_size
+                index_lines.append(
+                    f"| {idx:03d} | {d['kind']} | {str(d['title']).replace('|', '/')} | "
+                    f"{str(d['author'] or '-').replace('|', '/')} | {d['duration'] or '-'} | [[{fname[:-3]}]] |"
+                )
+            index_lines.append("")
+            idx_path = out_dir / "00_知识库总索引.md"
+            idx_path.write_text("\n".join(index_lines), encoding="utf-8")
+            total_bytes += idx_path.stat().st_size
+            return {
+                "ok": True,
+                "format": "md",
+                "path": str(out_dir),
+                "index_file": str(idx_path),
+                "documents": len(docs),
+                "vectors": len(vecs),
+                "asr_files": len(asr_map),
+                "bytes": total_bytes,
+            }
+
+        out_file = dest if dest.suffix.lower() == f".{norm_fmt}" else dest.with_suffix(f".{norm_fmt}")
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+
+        if norm_fmt == "json":
+            bundle_json = json.dumps(
+                {
+                    "manifest": manifest,
+                    "documents": docs,
+                    "vectors": vecs,
+                    "asr_cache": asr_map,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            out_file.write_text(bundle_json, encoding="utf-8")
+        else:
+            with zipfile.ZipFile(out_file, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+                docs_jsonl = "\n".join(
+                    json.dumps(d, ensure_ascii=False, separators=(",", ":")) for d in docs
+                )
+                zf.writestr("documents.jsonl", docs_jsonl)
+                if vecs:
+                    vecs_jsonl = "\n".join(
+                        json.dumps(v, ensure_ascii=False, separators=(",", ":")) for v in vecs
+                    )
+                    zf.writestr("vectors.jsonl", vecs_jsonl)
+                for fname, payload in asr_map.items():
+                    zf.writestr(
+                        f"asr_cache/{fname}",
+                        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                    )
+
+        return {
+            "ok": True,
+            "format": norm_fmt,
+            "path": str(out_file),
+            "documents": len(docs),
+            "vectors": len(vecs),
+            "asr_files": len(asr_map),
+            "bytes": out_file.stat().st_size,
+        }
+
+    def import_archive(
+        self,
+        src: Path,
+        *,
+        asr_cache_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently merge a `.zip` or `.json` portable vault archive (rejects ZipSlip & credential files)."""
+        import zipfile
+
+        if not src.is_file():
+            raise FileNotFoundError(f"Vault archive not found: {src}")
+
+        docs: list[dict[str, Any]] = []
+        vecs: list[dict[str, Any]] = []
+        asr_map: dict[str, dict[str, Any]] = {}
+
+        if src.suffix.lower() == ".zip" or zipfile.is_zipfile(src):
+            with zipfile.ZipFile(src, "r") as zf:
+                for member in zf.namelist():
+                    norm_m = member.replace("\\", "/")
+                    parts = [p for p in norm_m.split("/") if p]
+                    if (
+                        norm_m.startswith("/")
+                        or ".." in parts
+                        or any(p in _FORBIDDEN_ARCHIVE_NAMES for p in parts)
+                    ):
+                        raise ValueError(f"Unsafe or forbidden archive entry rejected: {member!r}")
+
+                if "manifest.json" not in zf.namelist():
+                    raise ValueError("Invalid vault archive: missing manifest.json")
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                if not str(manifest.get("schema") or "").startswith("agy-bili-vault-"):
+                    raise ValueError(f"Unsupported vault archive schema: {manifest.get('schema')!r}")
+
+                if "documents.jsonl" in zf.namelist():
+                    for line in zf.read("documents.jsonl").decode("utf-8").splitlines():
+                        if line.strip():
+                            docs.append(json.loads(line))
+                if "vectors.jsonl" in zf.namelist():
+                    for line in zf.read("vectors.jsonl").decode("utf-8").splitlines():
+                        if line.strip():
+                            vecs.append(json.loads(line))
+                for member in zf.namelist():
+                    norm_m = member.replace("\\", "/")
+                    if norm_m.startswith("asr_cache/") and not norm_m.endswith("/"):
+                        fname = norm_m.split("/", 1)[1]
+                        if "/" in fname or not _SAFE_ASR_NAME_RE.match(fname):
+                            raise ValueError(f"Invalid ASR cache filename in archive: {member!r}")
+                        asr_map[fname] = json.loads(zf.read(member).decode("utf-8"))
+        else:
+            raw = json.loads(src.read_text(encoding="utf-8"))
+            manifest = raw.get("manifest") or {}
+            if not str(manifest.get("schema") or "").startswith("agy-bili-vault-"):
+                raise ValueError(f"Unsupported vault JSON schema: {manifest.get('schema')!r}")
+            docs = list(raw.get("documents") or [])
+            vecs = list(raw.get("vectors") or [])
+            for fname, payload in (raw.get("asr_cache") or {}).items():
+                if not _SAFE_ASR_NAME_RE.match(str(fname)) or fname in _FORBIDDEN_ARCHIVE_NAMES:
+                    raise ValueError(f"Invalid ASR cache key in JSON archive: {fname!r}")
+                if isinstance(payload, dict):
+                    asr_map[str(fname)] = payload
+
+        imported_docs = 0
+        skipped_older = 0
+        imported_vecs = 0
+        with self._connect() as conn:
+            existing_ts = {
+                str(r["doc_id"]): float(r["updated_at"] or 0.0)
+                for r in conn.execute("SELECT doc_id, updated_at FROM documents").fetchall()
+            }
+            for d in docs:
+                did = str(d.get("doc_id") or "").strip()
+                if not did:
+                    continue
+                inc_ts = float(d.get("updated_at") or time.time())
+                if did in existing_ts and existing_ts[did] > inc_ts:
+                    skipped_older += 1
+                    continue
+                title = str(d.get("title") or did)
+                author = str(d.get("author") or "")
+                tags_str = str(d.get("tags") or "")
+                body = str(d.get("body_text") or "")[:120000]
+                conn.execute(
+                    """
+                    INSERT INTO documents(doc_id, kind, title, author, url, pubdate, duration, tags, body_text, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(doc_id) DO UPDATE SET
+                        kind=excluded.kind,
+                        title=excluded.title,
+                        author=excluded.author,
+                        url=excluded.url,
+                        pubdate=excluded.pubdate,
+                        duration=excluded.duration,
+                        tags=excluded.tags,
+                        body_text=excluded.body_text,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        did,
+                        str(d.get("kind") or "video"),
+                        title,
+                        author,
+                        str(d.get("url") or ""),
+                        str(d.get("pubdate") or ""),
+                        str(d.get("duration") or ""),
+                        tags_str,
+                        body,
+                        inc_ts,
+                    ),
+                )
+                conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (did,))
+                conn.execute(
+                    "INSERT INTO documents_fts(doc_id, title_tok, author_tok, body_tok) VALUES (?, ?, ?, ?)",
+                    (
+                        did,
+                        _build_search_tokens(f"{title} {tags_str.replace(',', ' ')}"),
+                        _build_search_tokens(author),
+                        _build_search_tokens(body),
+                    ),
+                )
+                existing_ts[did] = inc_ts
+                imported_docs += 1
+
+            for v in vecs:
+                did = str(v.get("doc_id") or "").strip()
+                vec_json = str(v.get("vec_json") or "").strip()
+                if not did or not vec_json:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO doc_vectors(doc_id, model, dim, vec_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(doc_id) DO UPDATE SET
+                        model=excluded.model,
+                        dim=excluded.dim,
+                        vec_json=excluded.vec_json,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        did,
+                        str(v.get("model") or "local"),
+                        int(v.get("dim") or 0),
+                        vec_json,
+                        float(v.get("updated_at") or time.time()),
+                    ),
+                )
+                imported_vecs += 1
+
+            total_after = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+
+        imported_asr = 0
+        if asr_cache_dir and asr_map:
+            asr_cache_dir.mkdir(parents=True, exist_ok=True)
+            for fname, payload in asr_map.items():
+                target_p = asr_cache_dir / fname
+                inc_saved = float(payload.get("saved_at") or 0.0)
+                if target_p.is_file():
+                    try:
+                        cur = json.loads(target_p.read_text(encoding="utf-8"))
+                        if float(cur.get("saved_at") or 0.0) > inc_saved:
+                            continue
+                    except Exception:
+                        pass
+                target_p.write_text(
+                    json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8",
+                )
+                imported_asr += 1
+
+        return {
+            "ok": True,
+            "imported_documents": imported_docs,
+            "skipped_older": skipped_older,
+            "imported_vectors": imported_vecs,
+            "imported_asr_files": imported_asr,
+            "total_indexed": total_after,
+        }

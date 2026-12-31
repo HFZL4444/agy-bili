@@ -1,17 +1,14 @@
-# One-line Windows installer for agy-bili (Google Antigravity plugin)
+# One-line Windows installer for agy-bili v1.0+ (Google Antigravity plugin & MCP server)
 # Usage: irm https://raw.githubusercontent.com/HFZL4444/agy-bili/main/install.ps1 | iex
+# Works even when Git for Windows is NOT installed (automatically falls back to official GitHub ZIP).
 
 $ErrorActionPreference = "Stop"
 
 $repoUrl = "https://github.com/HFZL4444/agy-bili.git"
+$zipUrl = "https://github.com/HFZL4444/agy-bili/archive/refs/heads/main.zip"
 $installDir = Join-Path $env:USERPROFILE ".gemini\config\plugins\agy-bili"
 
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    throw "git is required. Install Git for Windows first: https://git-scm.com/download/win"
-}
-
 function Find-Python310Plus {
-    $candidates = @()
     if (Get-Command py -ErrorAction SilentlyContinue) {
         foreach ($v in @("-3.12", "-3.11", "-3.13", "-3.10", "-3")) {
             try {
@@ -29,24 +26,47 @@ function Find-Python310Plus {
             } catch {}
         }
     }
-    throw "Python 3.10+ is required but was not found on PATH."
+    throw "Python 3.10+ is required on PATH. Install Python from https://www.python.org/downloads/"
 }
 
 $pyExe = Find-Python310Plus
 Write-Host "Using Python: $pyExe" -ForegroundColor Cyan
 
-$tmpClone = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-bili-install-" + [guid]::NewGuid().ToString("N"))
+$tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-bili-install-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
+
 try {
-    Write-Host "Cloning agy-bili..." -ForegroundColor Cyan
-    & git clone --depth 1 $repoUrl $tmpClone
-    if ($LASTEXITCODE -ne 0) { throw "git clone failed." }
-    & $pyExe (Join-Path $tmpClone "scripts\install.py") install --python $pyExe --target $installDir
+    $srcDir = Join-Path $tmpRoot "agy-bili"
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        Write-Host "Cloning agy-bili via git..." -ForegroundColor Cyan
+        & git clone --depth 1 $repoUrl $srcDir
+        if ($LASTEXITCODE -ne 0) { throw "git clone failed." }
+    } else {
+        Write-Host "Git not found; downloading official GitHub ZIP archive..." -ForegroundColor Cyan
+        $zipFile = Join-Path $tmpRoot "agy-bili-main.zip"
+        Invoke-WebRequest -UseBasicParsing -Uri $zipUrl -OutFile $zipFile
+        Expand-Archive -Path $zipFile -DestinationPath $tmpRoot -Force
+        $extracted = Get-ChildItem -Path $tmpRoot -Directory | Where-Object { $_.Name -like "agy-bili*" } | Select-Object -First 1
+        if (-not $extracted) { throw "Failed to unpack agy-bili archive." }
+        $srcDir = $extracted.FullName
+    }
+
+    & $pyExe (Join-Path $srcDir "scripts\install.py") install --python $pyExe --target $installDir
     if ($LASTEXITCODE -ne 0) { throw "agy-bili installation failed." }
 } finally {
-    if (Test-Path $tmpClone) {
-        Remove-Item -Recurse -Force $tmpClone -ErrorAction SilentlyContinue
+    if (Test-Path $tmpRoot) {
+        Remove-Item -Recurse -Force $tmpRoot -ErrorAction SilentlyContinue
     }
 }
 
-Write-Host "`nDone! Sign in once to unlock full subtitles & latest comments:" -ForegroundColor Green
-Write-Host "  $installDir\.venv\Scripts\agy-bili.exe login" -ForegroundColor Yellow
+$cliExe = Join-Path $installDir ".venv\Scripts\agy-bili.exe"
+$mcpExe = Join-Path $installDir ".venv\Scripts\agy-bili-mcp.exe"
+Write-Host "`nDone! agy-bili is installed and ready in Google Antigravity." -ForegroundColor Green
+Write-Host "Sign in once via QR scan (or use the Antigravity AGY Bili sidebar):" -ForegroundColor Yellow
+Write-Host "  `"$cliExe`" login" -ForegroundColor Yellow
+if (Get-Command claude -ErrorAction SilentlyContinue) {
+    Write-Host "Optional Claude Code registration: claude mcp add agy-bili -- `"$mcpExe`"" -ForegroundColor DarkCyan
+}
+if (Get-Command codex -ErrorAction SilentlyContinue) {
+    Write-Host "Optional Codex CLI registration  : codex mcp add agy-bili -- `"$mcpExe`"" -ForegroundColor DarkCyan
+}

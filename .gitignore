@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 .venv/
+.venv.lock
 venv/
 build/
 dist/

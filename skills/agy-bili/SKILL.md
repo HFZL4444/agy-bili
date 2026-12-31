@@ -39,7 +39,7 @@ Follow this layered workflow to maximize accuracy while minimizing multimodal & 
 
 ## 5. Discovery, Feeds, Second Brain Vault & Profiles (`bili_search`, `bili_list`)
 - `bili_list(source="vault", query="...")` searches `~/.agy-bili/vault.db` in milliseconds with anti-zero-recall FTS5 BM25 (strict AND -> relaxed OR) and optional local vector RRF (`sort="semantic"`). Pass `sort="compare"` to group snippets across multiple watched videos/UPs for cross-video viewpoint comparison.
-- Read-only feeds: `history`, `toview`, `fav`, `user`, `feed` (followed UPs' latest video dynamics), `popular` (site-wide hot), and `rank` (all or category like `知识`/`科技`). Isolate accounts via `--profile <name>` or `AGY_BILI_PROFILE=<name>`.
+- Read-only feeds: `history`, `toview`, `fav`, `user`, `feed` (followed UPs' latest video dynamics), `popular` (site-wide hot), and `rank` (all or category like `知识`/`科技`). Isolate accounts via `--profile <name>` or `AGY_BILI_PROFILE=<name>`, and migrate portable zero-credential backups via `agy-bili vault --export / --import`.
 
 ## 6. Diagnostics
 - Run `bili_doctor()` for login, WBI+Passport dual egress & Clash TUN/proxy hints, FFmpeg, local FTS5 vault, hardware-aware offline ASR (`agy-bili setup-asr`), and OS-specific repair commands.

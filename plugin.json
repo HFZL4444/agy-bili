@@ -1,8 +1,8 @@
 {
   "name": "agy-bili",
   "displayName": "AGY Bili Reader",
-  "version": "0.9.0",
-  "description": "100% read-only, ultra-low-token Bilibili plugin, Sidebar UI & MCP server: PPT slide-cut & weighted peak storyboards, local SQLite FTS5 vault search, multi-part/collection search, dynamic/article/space/bangumi reader, and prompt-injection defense.",
+  "version": "1.0.0",
+  "description": "100% read-only, ultra-low-token Bilibili 1.0 plugin, adaptive Sidebar UI & MCP server: PPT slide/peak storyboards, local SQLite FTS5 second-brain vault & cross-video compare, offline ASR cache, errata radar, and prompt-injection defense.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "HFZL4444",

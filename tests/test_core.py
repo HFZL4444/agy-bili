@@ -260,7 +260,7 @@ async def test_poll_qr_login_fallback_extracts_refresh_token_from_redirect_url(
         async def _fake_anon() -> dict[str, str]:
             return {"buvid3": "test_buvid3"}
 
-        def _fake_make_httpx_client(**kwargs) -> httpx.AsyncClient:
+        def _fake_make_httpx_client(_param: str = param_name, **kwargs) -> httpx.AsyncClient:
             headers = dict(kwargs.get("headers") or {})
 
             def _handler(request: httpx.Request) -> httpx.Response:
@@ -275,7 +275,7 @@ async def test_poll_qr_login_fallback_extracts_refresh_token_from_redirect_url(
                                 "refresh_token": "",
                                 "url": (
                                     "https://passport.biligame.com/x/passport-login/web/crossDomain"
-                                    f"?SESSDATA=sess_1&bili_jct=csrf_1&{param_name}=tok_{param_name}"
+                                    f"?SESSDATA=sess_1&bili_jct=csrf_1&{_param}=tok_{_param}"
                                 ),
                             },
                         },

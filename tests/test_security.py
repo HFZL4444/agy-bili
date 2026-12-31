@@ -172,3 +172,113 @@ def test_ffmpeg_concurrency_env_clamping(monkeypatch: pytest.MonkeyPatch) -> Non
     assert _get_ffmpeg_concurrency() == 8
     monkeypatch.setenv("AGY_BILI_FFMPEG_CONCURRENCY", "0")
     assert _get_ffmpeg_concurrency() == 1
+
+
+def test_error_and_proxy_redaction_strips_cookies_tokens_and_timeout_cmd() -> None:
+    import subprocess
+
+    from agy_bili.auth import redact_proxy_url
+    from agy_bili.errors import classify_error, redact_sensitive_text
+
+    assert redact_proxy_url("http://alice:supersecret@127.0.0.1:7890") == "http://***@127.0.0.1:7890"
+    assert redact_proxy_url("socks5://bob:pw123@proxy.local:1080") == "socks5://***@proxy.local:1080"
+    assert redact_proxy_url("http://alice%3Asecret%40proxy.invalid:8888") == "<invalid-proxy-url>"
+
+    raw = (
+        "FFmpeg failed: Cookie: SESSDATA=secret_abc; bili_jct=csrf_999 "
+        "https://upos-sz.bilivideo.com/v.m4s?sign=sig12345&auth_key=ak999 "
+        "proxy=http://u:p@127.0.0.1:7897"
+    )
+    redacted = redact_sensitive_text(raw)
+    assert "secret_abc" not in redacted
+    assert "csrf_999" not in redacted
+    assert "sig12345" not in redacted
+    assert "ak999" not in redacted
+    assert "u:p@" not in redacted
+
+    # TimeoutExpired must NEVER expose raw command arguments in classify_error()
+    to_exc = subprocess.TimeoutExpired(
+        cmd=["ffmpeg", "-headers", "Cookie: SESSDATA=leaked_val\r\n", "-i", "https://cdn.bilivideo.com/a?sign=topsecret"],
+        timeout=45,
+    )
+    env = classify_error(to_exc)
+    assert env["error_code"] == "NETWORK_ERROR"
+    assert "leaked_val" not in env["error"]
+    assert "topsecret" not in env["error"]
+    assert "45" in env["error"]
+
+
+def test_lang_cache_key_allowlist_and_subtitle_url_guard(tmp_path: Path) -> None:
+    from agy_bili.client import BiliClient, _sanitize_lang_tag
+    from agy_bili.url_utils import is_allowed_subtitle_url
+
+    assert _sanitize_lang_tag("zh") == "_zh"
+    assert _sanitize_lang_tag("ai-zh") == "_ai-zh"
+    assert _sanitize_lang_tag(None) == ""
+    with pytest.raises(ValueError, match="Invalid subtitle language"):
+        _sanitize_lang_tag("../../evil")
+    with pytest.raises(ValueError, match="Invalid subtitle language"):
+        _sanitize_lang_tag("zh/../../x")
+    with pytest.raises(ValueError, match="Invalid subtitle language"):
+        _sanitize_lang_tag("CON")
+
+    cli = BiliClient(data_dir=tmp_path)
+    with pytest.raises(ValueError, match="Invalid cache key"):
+        cli._read_cache("../escape")
+    with pytest.raises(ValueError, match="Invalid cache key"):
+        cli._read_cache("NUL")
+
+    assert is_allowed_subtitle_url("https://aisubtitle.hdslb.com/bfs/ai_subtitle/demo.json") is True
+    assert is_allowed_subtitle_url("http://aisubtitle.hdslb.com/bfs/demo.json") is False
+    assert is_allowed_subtitle_url("https://attacker.example/sub.json") is False
+    assert is_allowed_subtitle_url("http://127.0.0.1:8765/sub.json") is False
+
+
+def test_uninstall_manifest_guard_and_logout_purge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    from typer.testing import CliRunner
+
+    from agy_bili.cli import app as cli_app
+    from agy_bili.client import BiliClient
+
+    # 1. scripts/install.py uninstall refuses to delete non-agy-bili directory
+    inst_path = Path(__file__).resolve().parent.parent / "scripts" / "install.py"
+    spec = importlib.util.spec_from_file_location("agy_bili_test_install", inst_path)
+    assert spec is not None and spec.loader is not None
+    inst_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(inst_mod)
+
+    innocent = tmp_path / "important_folder"
+    innocent.mkdir()
+    (innocent / "keep.txt").write_text("precious", encoding="utf-8")
+    assert inst_mod.uninstall(innocent) == 1
+    assert (innocent / "keep.txt").is_file()
+    assert inst_mod.uninstall(Path.home()) == 1
+    assert inst_mod.uninstall(Path.cwd()) == 1
+
+    real_plugin = tmp_path / "agy-bili-plugin"
+    real_plugin.mkdir()
+    (real_plugin / "plugin.json").write_text('{"name":"agy-bili","version":"1.0.0"}', encoding="utf-8")
+    assert inst_mod.uninstall(real_plugin) == 0
+    assert not real_plugin.exists()
+
+    # 2. doctor() redacts custom AGY_BILI_PROXY credentials & logout --purge-all wipes caches/vault cleanly
+    home = tmp_path / "home"
+    monkeypatch.setenv("AGY_BILI_HOME", str(home))
+    monkeypatch.setenv("AGY_BILI_PROXY", "http://myuser:mysecret@127.0.0.1:7890")
+    cli = BiliClient(data_dir=home)
+    cli.auth.save_state(LoginState(cookies={"SESSDATA": "s1", "bili_jct": "c1"}))
+    cli.vault.upsert_document(
+        doc_id="video:BV1Logout001:p1",
+        kind="video",
+        title="测试登出清理",
+        author="UP",
+        url="https://www.bilibili.com/video/BV1Logout001/",
+        body_text="内容",
+    )
+    runner = CliRunner()
+    r_out = runner.invoke(cli_app, ["logout", "--purge-all"])
+    assert r_out.exit_code == 0
+    assert not (home / "login-state.json").exists()
+    assert BiliClient(data_dir=home).vault.stats()["documents"] == 0

@@ -20,6 +20,7 @@ FORBIDDEN_FILES = (
     "vault.db",
     "anon-fp.json",
     ".env",
+    ".venv.lock",
     ".bench-history.jsonl",
 )
 

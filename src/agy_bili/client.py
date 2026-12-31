@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -25,7 +25,10 @@ from agy_bili.auth import (
     get_data_dir,
     get_proxy_settings,
     list_profiles,
+    make_httpx_client,
+    redact_proxy_url,
 )
+from agy_bili.errors import redact_sensitive_text
 from agy_bili.media_grid import (
     FFMPEG_PROTOCOL_WHITELIST,
     SheetTile,
@@ -48,6 +51,7 @@ from agy_bili.transcript import SubtitleCue, slice_transcript
 from agy_bili.url_utils import (
     extract_url_from_text,
     format_timestamp,
+    is_allowed_subtitle_url,
     parse_media_id,
     parse_mid,
     parse_timestamp,
@@ -66,6 +70,42 @@ _MEM_CACHE_MAX_ITEMS = 4
 _MEM_CACHE_TTL_SEC = 300.0
 _MAX_DESC_CHARS = 1500
 _HASHTAG_RE = re.compile(r"#([^#\n]{2,24})#")
+_LANG_TAG_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+_SAFE_CACHE_KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+)
+
+
+def _sanitize_lang_tag(lang: str | None) -> str:
+    """Validate optional subtitle language hint against an explicit allowlist."""
+    if not lang or not lang.strip():
+        return ""
+    cleaned = lang.strip().lower()
+    if not _LANG_TAG_RE.fullmatch(cleaned) or cleaned in _WINDOWS_RESERVED_NAMES:
+        raise ValueError(
+            f"Invalid subtitle language parameter: {lang!r}. Use letters, digits, '-' or '_' (e.g. 'zh', 'ai-zh', 'en')."
+        )
+    return f"_{cleaned}"
+
+
+def _run_ffmpeg_sync(
+    cmd: list[str],
+    *,
+    timeout: float,
+    env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    """Run FFmpeg safely without leaking command headers or signed URLs in timeout/error text."""
+    try:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"FFmpeg timed out after {timeout}s.") from exc
 _RANK_RID_MAP: dict[str, int] = {
     "": 0,
     "all": 0,
@@ -239,6 +279,7 @@ class BiliClient:
         self._last_cleanup_ts: float = 0.0
         self._mem_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._asr_mem_cache: dict[tuple[str, int], dict[str, Any]] = {}
+        self._cue_mem_cache: dict[tuple[str, int, int, str], list[SubtitleCue]] = {}
 
     def _asr_cache_path(self, bvid: str, page: int) -> Path:
         return self.asr_cache_dir / f"{bvid}_p{page}.json"
@@ -320,6 +361,15 @@ class BiliClient:
         updated["subtitle_note"] = ""
         return updated
 
+    def _safe_cache_path(self, key: str) -> Path:
+        stem = key.split(".", 1)[0].lower()
+        if not _SAFE_CACHE_KEY_RE.fullmatch(key) or ".." in key or stem in _WINDOWS_RESERVED_NAMES:
+            raise ValueError(f"Invalid cache key: {key!r}")
+        p = (self.cache_dir / f"{key}.json").resolve()
+        if not p.is_relative_to(self.cache_dir.resolve()):
+            raise ValueError(f"Cache path escapes cache_dir: {key!r}")
+        return p
+
     def _read_cache(self, key: str) -> dict[str, Any] | None:
         now = time.time()
         hit = self._mem_cache.get(key)
@@ -329,7 +379,7 @@ class BiliClient:
                 return data
             self._mem_cache.pop(key, None)
 
-        p = self.cache_dir / f"{key}.json"
+        p = self._safe_cache_path(key)
         if not p.is_file():
             return None
         try:
@@ -355,7 +405,7 @@ class BiliClient:
     def _write_cache(self, key: str, data: dict[str, Any]) -> None:
         now = time.time()
         self._put_mem_cache(key, data, now)
-        p = self.cache_dir / f"{key}.json"
+        p = self._safe_cache_path(key)
         p.write_text(
             json.dumps({"_cached_at": now, "data": data}, ensure_ascii=False, separators=(",", ":")),
             encoding="utf-8",
@@ -434,7 +484,7 @@ class BiliClient:
         refresh_cache: bool = False,
     ) -> dict[str, Any]:
         """Fetch and cache video metadata, chapters, and complete subtitle cues."""
-        lang_tag = f"_{lang.strip().lower()}" if lang and lang.strip() else ""
+        lang_tag = _sanitize_lang_tag(lang)
 
         # Zero-HTTP, zero-scan fast path for direct BV/av URLs hitting warm disk cache
         if not refresh_cache and not _is_shortlink(url_or_id):
@@ -521,11 +571,27 @@ class BiliClient:
                     ]
                     chosen = _select_best_subtitle(subs, preferred_lang=lang)
                     if chosen and chosen.get("subtitle_url"):
-                        sub_url = str(chosen["subtitle_url"])
+                        sub_url = str(chosen["subtitle_url"]).strip()
                         if sub_url.startswith("//"):
                             sub_url = "https:" + sub_url
-                        sub_resp = await client.get(sub_url)
-                        sub_resp.raise_for_status()
+                        current_sub = sub_url
+                        sub_resp: httpx.Response | None = None
+                        async with make_httpx_client(timeout=15.0, follow_redirects=False) as sub_client:
+                            for _ in range(4):
+                                if not is_allowed_subtitle_url(current_sub):
+                                    raise ValueError(f"Disallowed subtitle host: {current_sub!r}")
+                                resp = await sub_client.get(current_sub)
+                                if resp.is_redirect:
+                                    loc = (resp.headers.get("location") or "").strip()
+                                    if not loc:
+                                        break
+                                    current_sub = urljoin(current_sub, loc)
+                                    continue
+                                resp.raise_for_status()
+                                sub_resp = resp
+                                break
+                        if sub_resp is None:
+                            raise RuntimeError("Too many redirects while fetching subtitle track.")
                         body = sub_resp.json().get("body") or []
                         for item in body:
                             text = str(item.get("content") or "").strip()
@@ -716,10 +782,23 @@ class BiliClient:
             lang=lang,
             refresh_cache=refresh_cache,
         )
-        cues = [
-            SubtitleCue(start=c["start"], end=c["end"], text=c["text"])
-            for c in bundle.get("cues") or []
-        ]
+        raw_cues = bundle.get("cues") or []
+        cue_key = (
+            str(bundle.get("bvid") or bundle.get("aid") or ""),
+            int(bundle.get("part") or 1),
+            len(raw_cues),
+            str(raw_cues[0].get("text") or "")[:16] if raw_cues else "",
+        )
+        cues = self._cue_mem_cache.get(cue_key) if (not refresh_cache and cue_key[0]) else None
+        if cues is None:
+            cues = [
+                SubtitleCue(start=c["start"], end=c["end"], text=c["text"])
+                for c in raw_cues
+            ]
+            if cue_key[0]:
+                if len(self._cue_mem_cache) >= _MEM_CACHE_MAX_ITEMS:
+                    self._cue_mem_cache.pop(next(iter(self._cue_mem_cache)), None)
+                self._cue_mem_cache[cue_key] = cues
         at_sec = parse_timestamp(at_time) if at_time is not None else None
         transcript_slice = slice_transcript(
             cues,
@@ -1270,11 +1349,10 @@ class BiliClient:
         if audio_url:
             audio_url = validate_media_stream_url(audio_url)
 
-        cookie_line = f"Cookie: {state.cookie_header()}\r\n" if state.cookies else ""
+        # Bilibili DASH CDN authenticates via signed query URL + Referer/UA; never expose SESSDATA in FFmpeg argv.
         ff_headers = (
             f"Referer: https://www.bilibili.com/\r\n"
             f"User-Agent: {DEFAULT_USER_AGENT}\r\n"
-            f"{cookie_line}"
         )
 
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1321,15 +1399,15 @@ class BiliClient:
                     str(out_jpg),
                 ]
                 proc = await asyncio.to_thread(
-                    subprocess.run,
+                    _run_ffmpeg_sync,
                     cmd,
-                    capture_output=True,
-                    text=True,
                     timeout=45,
                     env=ff_env,
                 )
                 if proc.returncode != 0 or not out_jpg.is_file():
-                    raise RuntimeError(f"FFmpeg frame capture failed at {sec}s: {proc.stderr.strip()}")
+                    raise RuntimeError(
+                        f"FFmpeg frame capture failed at {sec}s: {redact_sensitive_text(proc.stderr.strip())}"
+                    )
                 frames.append(
                     {
                         "seconds": sec,
@@ -1388,10 +1466,8 @@ class BiliClient:
                         str(out_m4a),
                     ]
                     proc = await asyncio.to_thread(
-                        subprocess.run,
+                        _run_ffmpeg_sync,
                         cmd,
-                        capture_output=True,
-                        text=True,
                         timeout=240,
                         env=ff_env,
                     )
@@ -1407,10 +1483,8 @@ class BiliClient:
                         str(out_m4a),
                     ]
                     proc = await asyncio.to_thread(
-                        subprocess.run,
+                        _run_ffmpeg_sync,
                         copy_cmd,
-                        capture_output=True,
-                        text=True,
                         timeout=180,
                         env=ff_env,
                     )
@@ -1419,26 +1493,24 @@ class BiliClient:
                     else:
                         fallback_cmd = [*base_in_args, "-vn", "-c:a", "aac", "-b:a", "64k", str(out_m4a)]
                         proc = await asyncio.to_thread(
-                            subprocess.run,
+                            _run_ffmpeg_sync,
                             fallback_cmd,
-                            capture_output=True,
-                            text=True,
                             timeout=180,
                             env=ff_env,
                         )
                 else:
                     fallback_cmd = [*base_in_args, "-vn", "-c:a", "aac", "-b:a", "64k", str(out_m4a)]
                     proc = await asyncio.to_thread(
-                        subprocess.run,
+                        _run_ffmpeg_sync,
                         fallback_cmd,
-                        capture_output=True,
-                        text=True,
                         timeout=180,
                         env=ff_env,
                     )
 
                 if proc.returncode != 0 or not out_m4a.is_file():
-                    raise RuntimeError(f"FFmpeg audio extraction failed: {proc.stderr.strip()}")
+                    raise RuntimeError(
+                        f"FFmpeg audio extraction failed: {redact_sensitive_text(proc.stderr.strip())}"
+                    )
             audio_res: dict[str, Any] = {
                 "bvid": bvid,
                 "mode": mode,
@@ -1531,15 +1603,15 @@ class BiliClient:
                 str(out_mp4),
             ]
             proc = await asyncio.to_thread(
-                subprocess.run,
+                _run_ffmpeg_sync,
                 cmd,
-                capture_output=True,
-                text=True,
                 timeout=180,
                 env=ff_env,
             )
             if proc.returncode != 0 or not out_mp4.is_file():
-                raise RuntimeError(f"FFmpeg clip extraction failed: {proc.stderr.strip()}")
+                raise RuntimeError(
+                    f"FFmpeg clip extraction failed: {redact_sensitive_text(proc.stderr.strip())}"
+                )
             return {
                 "bvid": bvid,
                 "mode": "clip",
@@ -1607,14 +1679,15 @@ class BiliClient:
                     str(tile_jpg),
                 ]
                 async with ff_sem:
-                    proc = await asyncio.to_thread(
-                        subprocess.run,
-                        cmd,
-                        capture_output=True,
-                        text=True,
-                        timeout=45,
-                        env=ff_env,
-                    )
+                    try:
+                        proc = await asyncio.to_thread(
+                            _run_ffmpeg_sync,
+                            cmd,
+                            timeout=45,
+                            env=ff_env,
+                        )
+                    except RuntimeError:
+                        return None
                 if proc.returncode == 0 and tile_jpg.is_file():
                     return (idx, sec, tile_jpg)
                 return None
@@ -2185,6 +2258,32 @@ class BiliClient:
             self, target, fmt=fmt, output_path=output_path, max_items=max_items
         )
 
+    def export_vault_archive(
+        self,
+        dest: Path | None = None,
+        *,
+        fmt: str = "zip",
+    ) -> dict[str, Any]:
+        """Export portable Second Brain vault + permanent ASR cache (zero credentials)."""
+        norm_fmt = (fmt or "zip").strip().lower()
+        if dest is None:
+            stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            backups_dir = self.data_dir / "backups"
+            backups_dir.mkdir(parents=True, exist_ok=True)
+            if norm_fmt == "md":
+                dest = backups_dir / f"agy-bili-vault-{stamp}"
+            else:
+                ext = "json" if norm_fmt == "json" else "zip"
+                dest = backups_dir / f"agy-bili-vault-{stamp}.{ext}"
+        return self.vault.export_archive(dest, fmt=norm_fmt, asr_cache_dir=self.asr_cache_dir)
+
+    def import_vault_archive(self, src: Path) -> dict[str, Any]:
+        """Import and merge a portable Second Brain vault `.zip` or `.json` archive."""
+        res = self.vault.import_archive(src, asr_cache_dir=self.asr_cache_dir)
+        self._mem_cache.clear()
+        self._asr_mem_cache.clear()
+        return res
+
     async def export_markdown_note_info(
         self,
         url_or_id: str,
@@ -2508,7 +2607,7 @@ class BiliClient:
             "available_profiles": list_profiles(),
             "data_dir": str(self.data_dir),
             "proxy_mode": proxy_cfg["mode"],
-            "proxy_url": proxy_cfg["proxy"] or "",
+            "proxy_url": redact_proxy_url(str(proxy_cfg["proxy"] or "")),
             "system_proxy_detected": bool(sys_proxy),
             "network_diagnosis": network_diagnosis,
             "auth": status,

@@ -88,7 +88,7 @@ async def bili_login(
     action: str = "status",
     qrcode_key: str | None = None,
 ) -> str:
-    """Manage local Bilibili QR login (start, poll, status, refresh, logout). Credentials stay local."""
+    """Local Bilibili QR login: start, poll, status, refresh, logout. Local-only credentials."""
     try:
         client = _get_client()
         act = action.strip().lower()
@@ -125,7 +125,7 @@ async def bili_extract(
     query: str | None = None,
     refresh_cache: bool = False,
 ) -> str:
-    """Read Bilibili video transcript/chapters, dynamic/Opus, article (`cv`), UP space, or bangumi. Untrusted external text."""
+    """Read Bilibili video transcript/chapters, Opus/dynamic, cv article, UP space, or bangumi (untrusted text)."""
     try:
         res = await _get_client().extract_video(
             url,
@@ -157,7 +157,7 @@ async def bili_series(
     with_slides: bool = False,
     anki_csv: bool = False,
 ) -> str:
-    """Multi-part/collection engine: 'outline', 'search' (cross-P subtitles), or 'export_notes' (incremental Obsidian/slides/Anki)."""
+    """Multi-part/collection: 'outline', 'search' (cross-P subtitles), or 'export_notes' (Obsidian/slides/Anki)."""
     try:
         client = _get_client()
         safe_out_dir = (
@@ -190,7 +190,7 @@ async def bili_comments(
     include_replies: bool = True,
     replies_per_comment: int = 3,
 ) -> str:
-    """Fetch pinned/hot/latest comments + replies + errata/pitfall radar for videos, dynamics/Opus, or articles. Untrusted text."""
+    """Fetch pinned/hot/latest comments, replies & errata/pitfall radar for videos/Opus/articles (untrusted text)."""
     try:
         res = await _get_client().fetch_comments(
             url,
@@ -210,7 +210,7 @@ async def bili_danmaku(
     page: int | None = None,
     limit: int = 80,
 ) -> str:
-    """Fetch evenly sampled timestamped danmaku for a video part. Untrusted external text."""
+    """Fetch evenly sampled timestamped danmaku & density peaks for a video (untrusted text)."""
     try:
         res = await _get_client().fetch_danmaku(url, page=page, limit=limit)
         return _to_json(res)
@@ -229,7 +229,7 @@ async def bili_media(
     page: int | None = None,
     transcribe: str | None = None,
 ) -> str:
-    """Extract patch-aligned grids (peaks/slides/storyboard), frames, audio/podcast (.m4a; transcribe='local'), or clips (.mp4)."""
+    """Extract 32px grids (peaks/slides/storyboard), frames, audio/podcast (.m4a; transcribe='local'), or clips."""
     try:
         res = await _get_client().extract_media(
             url,
@@ -253,7 +253,7 @@ async def bili_search(
     limit: int = 10,
     page: int = 1,
 ) -> str:
-    """Search Bilibili videos (sort: relevance, latest, views, danmaku, favorites)."""
+    """Search Bilibili videos (sort: relevance|latest|views|danmaku|favorites)."""
     try:
         res = await _get_client().search_videos(keyword, sort=sort, limit=limit, page=page)
         return _to_json(res)
@@ -270,7 +270,7 @@ async def bili_list(
     page: int = 1,
     query: str | None = None,
 ) -> str:
-    """Read-only feeds & vault: 'history'|'toview'|'fav'|'user'|'feed'|'popular'|'rank'|'vault' (sort='compare' for cross-video)."""
+    """Read-only lists: history|toview|fav|user|feed|popular|rank|vault (sort='compare' cross-video)."""
     try:
         res = await _get_client().list_videos(
             source=source,
@@ -316,7 +316,7 @@ def _slim_doctor_for_mcp(doc: dict[str, Any]) -> dict[str, Any]:
 
 @mcp.tool()
 async def bili_doctor() -> str:
-    """Check login, WBI, FFmpeg, cache, local FTS5 vault, offline ASR, and OS-specific repair hints."""
+    """Check login, WBI/Passport, proxy/TUN, FFmpeg, cache, FTS5 vault, ASR & repair hints."""
     try:
         return _to_json(_slim_doctor_for_mcp(await _get_client().doctor()))
     except Exception as exc:

@@ -344,10 +344,17 @@ _ALLOWED_RESOLVE_DOMAINS: tuple[str, ...] = (
     "b23.tv",
     "bili2233.cn",
     "bilibili.com",
+    "biliintl.com",
     "biliapi.net",
     "biliapi.com",
     "biligame.com",
     "acg.tv",
+)
+_ALLOWED_SUBTITLE_DOMAINS: tuple[str, ...] = (
+    "hdslb.com",
+    "bilibili.com",
+    "biliapi.net",
+    "biliapi.com",
 )
 _MAX_RESOLVE_REDIRECTS = 5
 
@@ -364,6 +371,23 @@ def is_allowed_bilibili_resolve_url(url: str) -> bool:
     if not host:
         return False
     return any(host == dom or host.endswith("." + dom) for dom in _ALLOWED_RESOLVE_DOMAINS)
+
+
+is_allowed_redirect_url = is_allowed_bilibili_resolve_url
+
+
+def is_allowed_subtitle_url(url: str) -> bool:
+    """Return True only for HTTPS subtitle URLs hosted on official Bilibili CDN domains."""
+    raw = (url or "").strip()
+    if not raw or any(ch in raw for ch in ("\r", "\n", "\x00")):
+        return False
+    parsed = urlparse(raw)
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    return any(host == dom or host.endswith("." + dom) for dom in _ALLOWED_SUBTITLE_DOMAINS)
 
 
 async def resolve_any_target(
