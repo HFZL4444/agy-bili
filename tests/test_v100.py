@@ -307,8 +307,11 @@ def test_cli_vault_export_import_and_completion_flag(tmp_path: Path, monkeypatch
     assert r_imp.exit_code == 0
     assert BiliClient(data_dir=home_b).vault.stats()["documents"] == 1
 
-    r_help = runner.invoke(cli_app, ["--help"])
-    assert "--install-completion" in r_help.stdout
+    import re as _re
+
+    r_help = runner.invoke(cli_app, ["--help"], env={"NO_COLOR": "1", "TERM": "dumb"})
+    plain_help = _re.sub(r"\x1b\[[0-9;]*m", "", r_help.stdout)
+    assert "--install-completion" in plain_help
 
 
 def _load_script_module(rel_path: str, mod_name: str):
