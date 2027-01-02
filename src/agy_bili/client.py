@@ -28,7 +28,6 @@ from agy_bili.auth import (
     make_httpx_client,
     redact_proxy_url,
 )
-from agy_bili.errors import redact_sensitive_text
 from agy_bili.media_grid import (
     FFMPEG_PROTOCOL_WHITELIST,
     SheetTile,
@@ -94,18 +93,33 @@ def _run_ffmpeg_sync(
     *,
     timeout: float,
     env: dict[str, str],
-) -> subprocess.CompletedProcess[str]:
-    """Run FFmpeg safely without leaking command headers or signed URLs in timeout/error text."""
+    operation: str = "media extraction",
+    allow_nonzero: bool = False,
+) -> bool:
+    """Return False only for a recoverable stream-copy failure."""
     try:
-        return subprocess.run(
+        proc = subprocess.run(
             cmd,
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=timeout,
             env=env,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"FFmpeg timed out after {timeout}s.") from exc
+    except subprocess.TimeoutExpired:
+        reason = f"timed out after {timeout}s"
+    except subprocess.CalledProcessError as exc:
+        reason = f"failed (exit={exc.returncode})"
+    except OSError:
+        reason = "failed (OS error)"
+    else:
+        if proc.returncode == 0 or allow_nonzero:
+            return proc.returncode == 0
+        reason = f"failed (exit={proc.returncode})"
+
+    # Raise outside the handler so neither exception chain retains the signed URL.
+    raise RuntimeError(f"FFmpeg {operation} {reason}.")
+
+
 _RANK_RID_MAP: dict[str, int] = {
     "": 0,
     "all": 0,
@@ -1366,13 +1380,13 @@ class BiliClient:
             ff_env["http_proxy"] = str(proxy_cfg["proxy"])
             ff_env["https_proxy"] = str(proxy_cfg["proxy"])
 
-        ff_base = [
-            ffmpeg_bin,
-            "-y",
-            "-loglevel",
-            "error",
+        ff_base = [ffmpeg_bin, "-y", "-loglevel", "error"]
+        # FFmpeg resets input options after each -i, including for the clip audio track.
+        ff_input = [
             "-protocol_whitelist",
             FFMPEG_PROTOCOL_WHITELIST,
+            "-headers",
+            ff_headers,
         ]
 
         if mode == "frames":
@@ -1384,8 +1398,7 @@ class BiliClient:
                 out_jpg = out_dir / f"frame_{int(round(sec))}s.jpg"
                 cmd = [
                     *ff_base,
-                    "-headers",
-                    ff_headers,
+                    *ff_input,
                     "-ss",
                     f"{sec:.2f}",
                     "-i",
@@ -1398,16 +1411,11 @@ class BiliClient:
                     "3",
                     str(out_jpg),
                 ]
-                proc = await asyncio.to_thread(
-                    _run_ffmpeg_sync,
-                    cmd,
-                    timeout=45,
-                    env=ff_env,
+                await asyncio.to_thread(
+                    _run_ffmpeg_sync, cmd, timeout=45, env=ff_env, operation="frame capture"
                 )
-                if proc.returncode != 0 or not out_jpg.is_file():
-                    raise RuntimeError(
-                        f"FFmpeg frame capture failed at {sec}s: {redact_sensitive_text(proc.stderr.strip())}"
-                    )
+                if not out_jpg.is_file():
+                    raise RuntimeError("FFmpeg frame capture produced no output.")
                 frames.append(
                     {
                         "seconds": sec,
@@ -1442,7 +1450,7 @@ class BiliClient:
             if out_m4a.is_file() and out_m4a.stat().st_size > 0:
                 codec_mode = "cached_file"
             else:
-                base_in_args = [*ff_base, "-headers", ff_headers]
+                base_in_args = [*ff_base, *ff_input]
                 if start_time is not None:
                     base_in_args += ["-ss", f"{start_s:.2f}"]
                 base_in_args += ["-i", stream_url]
@@ -1465,11 +1473,8 @@ class BiliClient:
                         "+faststart",
                         str(out_m4a),
                     ]
-                    proc = await asyncio.to_thread(
-                        _run_ffmpeg_sync,
-                        cmd,
-                        timeout=240,
-                        env=ff_env,
+                    await asyncio.to_thread(
+                        _run_ffmpeg_sync, cmd, timeout=240, env=ff_env, operation="podcast extraction"
                     )
                 elif audio_url is not None:
                     # Fast path: zero-reencode stream copy directly from Bilibili DASH AAC audio
@@ -1482,35 +1487,24 @@ class BiliClient:
                         "+faststart",
                         str(out_m4a),
                     ]
-                    proc = await asyncio.to_thread(
+                    copied = await asyncio.to_thread(
                         _run_ffmpeg_sync,
                         copy_cmd,
                         timeout=180,
                         env=ff_env,
+                        operation="audio copy",
+                        allow_nonzero=True,
                     )
-                    if proc.returncode == 0 and out_m4a.is_file() and out_m4a.stat().st_size > 0:
+                    if copied and out_m4a.is_file() and out_m4a.stat().st_size > 0:
                         codec_mode = "stream_copy"
-                    else:
-                        fallback_cmd = [*base_in_args, "-vn", "-c:a", "aac", "-b:a", "64k", str(out_m4a)]
-                        proc = await asyncio.to_thread(
-                            _run_ffmpeg_sync,
-                            fallback_cmd,
-                            timeout=180,
-                            env=ff_env,
-                        )
-                else:
+                if not is_podcast and codec_mode != "stream_copy":
                     fallback_cmd = [*base_in_args, "-vn", "-c:a", "aac", "-b:a", "64k", str(out_m4a)]
-                    proc = await asyncio.to_thread(
-                        _run_ffmpeg_sync,
-                        fallback_cmd,
-                        timeout=180,
-                        env=ff_env,
+                    await asyncio.to_thread(
+                        _run_ffmpeg_sync, fallback_cmd, timeout=180, env=ff_env, operation="audio extraction"
                     )
 
-                if proc.returncode != 0 or not out_m4a.is_file():
-                    raise RuntimeError(
-                        f"FFmpeg audio extraction failed: {redact_sensitive_text(proc.stderr.strip())}"
-                    )
+                if not out_m4a.is_file():
+                    raise RuntimeError("FFmpeg audio extraction produced no output.")
             audio_res: dict[str, Any] = {
                 "bvid": bvid,
                 "mode": mode,
@@ -1561,8 +1555,7 @@ class BiliClient:
             out_mp4 = out_dir / f"clip_{int(round(start_s))}s_{int(round(dur_s))}s.mp4"
             cmd = [
                 *ff_base,
-                "-headers",
-                ff_headers,
+                *ff_input,
                 "-ss",
                 f"{start_s:.2f}",
                 "-t",
@@ -1572,8 +1565,7 @@ class BiliClient:
             ]
             if audio_url:
                 cmd += [
-                    "-headers",
-                    ff_headers,
+                    *ff_input,
                     "-ss",
                     f"{start_s:.2f}",
                     "-t",
@@ -1602,16 +1594,11 @@ class BiliClient:
                 "+faststart",
                 str(out_mp4),
             ]
-            proc = await asyncio.to_thread(
-                _run_ffmpeg_sync,
-                cmd,
-                timeout=180,
-                env=ff_env,
+            await asyncio.to_thread(
+                _run_ffmpeg_sync, cmd, timeout=180, env=ff_env, operation="clip extraction"
             )
-            if proc.returncode != 0 or not out_mp4.is_file():
-                raise RuntimeError(
-                    f"FFmpeg clip extraction failed: {redact_sensitive_text(proc.stderr.strip())}"
-                )
+            if not out_mp4.is_file():
+                raise RuntimeError("FFmpeg clip extraction produced no output.")
             return {
                 "bvid": bvid,
                 "mode": "clip",
@@ -1664,8 +1651,7 @@ class BiliClient:
                 tile_jpg = out_dir / f"_tile_{mode}_{idx}_{int(round(sec))}s.jpg"
                 cmd = [
                     *ff_base,
-                    "-headers",
-                    ff_headers,
+                    *ff_input,
                     "-ss",
                     f"{sec:.2f}",
                     "-i",
@@ -1680,15 +1666,12 @@ class BiliClient:
                 ]
                 async with ff_sem:
                     try:
-                        proc = await asyncio.to_thread(
-                            _run_ffmpeg_sync,
-                            cmd,
-                            timeout=45,
-                            env=ff_env,
+                        await asyncio.to_thread(
+                            _run_ffmpeg_sync, cmd, timeout=45, env=ff_env, operation="tile capture"
                         )
                     except RuntimeError:
                         return None
-                if proc.returncode == 0 and tile_jpg.is_file():
+                if tile_jpg.is_file():
                     return (idx, sec, tile_jpg)
                 return None
 

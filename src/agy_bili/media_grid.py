@@ -36,7 +36,7 @@ _ALLOWED_MEDIA_HOST_SUFFIXES: tuple[str, ...] = (
     ".biliimg.com",
 )
 
-FFMPEG_PROTOCOL_WHITELIST = "file,http,https,tcp,tls,crypto"
+FFMPEG_PROTOCOL_WHITELIST = "https,http,tcp,tls"
 
 
 def validate_media_stream_url(url: str) -> str:

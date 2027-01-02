@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -169,29 +170,73 @@ def doctor(target_dir: Path) -> int:
     return proc.returncode
 
 
-def uninstall(target_dir: Path) -> int:
-    if not target_dir.exists() and not target_dir.is_symlink():
-        print(f"Nothing to remove at {target_dir}")
-        return 0
-    if target_dir.is_symlink():
-        print(f"Refusing to delete symlink path: {target_dir}", file=sys.stderr)
-        return 1
-    resolved = target_dir.resolve()
-    home = Path.home().resolve()
-    cwd = Path.cwd().resolve()
-    if resolved == resolved.parent or resolved == home or cwd == resolved or cwd.is_relative_to(resolved):
-        print(f"Refusing to delete protected directory: {resolved}", file=sys.stderr)
-        return 1
-    manifest = resolved / "plugin.json"
+def _checked_lstat(path: Path) -> os.stat_result | None:
+    """Only a missing path is benign. Check junctions even on Python 3.10/3.11."""
     try:
-        meta = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else {}
-    except Exception:
-        meta = {}
-    if meta.get("name") != "agy-bili":
-        print(
-            f"Refusing to delete {resolved}: missing valid agy-bili plugin.json manifest.",
-            file=sys.stderr,
-        )
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    attrs = getattr(info, "st_file_attributes", 0)
+    if stat.S_ISLNK(info.st_mode) or attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError(f"symlink or reparse point: {path}")
+    return info
+
+
+def uninstall(target_dir: Path) -> int:
+    try:
+        # Walk the original components, including the anchor, before following any links.
+        target = target_dir.absolute()
+        for part in (*reversed(target.parents), target):
+            info = _checked_lstat(part)
+            if info is None:
+                print(f"Nothing to remove at {target_dir}")
+                return 0
+            if not stat.S_ISDIR(info.st_mode):
+                raise NotADirectoryError(str(part))
+
+        resolved = target.resolve(strict=True)
+        if (
+            resolved == resolved.parent
+            or Path.home().resolve().is_relative_to(resolved)
+            or Path.cwd().resolve().is_relative_to(resolved)
+            or resolved in REPO_ROOT.parents
+        ):
+            raise ValueError("protected directory")
+
+        # The installer copies src and pyproject.toml, but not these checkout-only entries.
+        for name in (".git", ".github", "tests", "install.ps1", "install.sh"):
+            if _checked_lstat(resolved / name) is not None:
+                raise ValueError("source worktree")
+
+        marker = _checked_lstat(resolved / ".agy-bili-installed")
+        if marker is not None and not stat.S_ISREG(marker.st_mode):
+            raise ValueError("invalid install marker")
+        # Minimal snapshots also ship mcp_config.json, but install() rewrites its args.
+        if marker is None and (
+            resolved == REPO_ROOT
+            or (_checked_lstat(resolved / "pyproject.toml") and _checked_lstat(resolved / "src"))
+        ):
+            config = resolved / "mcp_config.json"
+            info = _checked_lstat(config)
+            if info is None or not stat.S_ISREG(info.st_mode):
+                raise ValueError("unmarked source tree")
+            data = json.loads(config.read_text(encoding="utf-8"))
+            try:
+                args = data["mcpServers"]["agy-bili"]["args"]
+            except (KeyError, TypeError):
+                args = None
+            if args != ["-m", "agy_bili.mcp_server"]:
+                raise ValueError("unmarked source tree")
+
+        manifest = resolved / "plugin.json"
+        info = _checked_lstat(manifest)
+        if info is None or not stat.S_ISREG(info.st_mode):
+            raise ValueError("missing regular plugin.json")
+        meta = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(meta, dict) or meta.get("name") != "agy-bili":
+            raise ValueError("invalid agy-bili plugin.json manifest")
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Refusing to delete {target_dir}: {exc}", file=sys.stderr)
         return 1
     shutil.rmtree(resolved)
     print(f"Removed {resolved}")
