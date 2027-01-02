@@ -7,6 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/HFZL4444/agy-bili)](https://github.com/HFZL4444/agy-bili/releases)
 [![Glama MCP](https://glama.ai/mcp/servers/HFZL4444/agy-bili/badges/score.svg)](https://glama.ai/mcp/servers/HFZL4444/agy-bili)
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/hfzl4444/agy-bili)
+[![M8ven Score](https://m8ven.ai/badge/mcp/hfzl4444-agy-bili-2sjcah?v=b4ee9161f3552bac44a509740201a9b8)](https://m8ven.ai/mcp/hfzl4444-agy-bili-2sjcah?s=readme)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 English | [简体中文](README.zh-CN.md)
